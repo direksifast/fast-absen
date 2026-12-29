@@ -1,10 +1,12 @@
 import { Capacitor } from "@capacitor/core";
 import { LocalNotifications, LocalNotificationSchema } from "@capacitor/local-notifications";
 
-// New channel ID because Android locks channel sound settings permanently once created
-const OLD_CHANNEL_ID = "fast-absen-reminders";
-const CHANNEL_ID = "fast-absen-alarm-v2";
-const ALARM_SOUND = "absen_alarm.wav";
+// Fresh v3 channel IDs because Android permanently locks channel sound settings after creation
+const OLD_CHANNEL_IDS = ["fast-absen-reminders", "fast-absen-alarm-v2"];
+const CHANNEL_MASUK_ID = "fast-absen-masuk-v3";
+const CHANNEL_PULANG_ID = "fast-absen-pulang-v3";
+const SOUND_MASUK = "absen_masuk.wav";
+const SOUND_PULANG = "absen_pulang.wav";
 
 const CHECK_IN_IDS = [102, 103, 104, 105, 106, 107]; // Mon (2) - Sat (7)
 const CHECK_OUT_IDS = [112, 113, 114, 115, 116, 117]; // Mon-Fri 17:00, Sat 12:00
@@ -42,19 +44,32 @@ export async function requestNativeNotificationPermission(): Promise<boolean> {
   }
 }
 
-async function ensureAndroidChannel() {
+async function ensureAndroidChannels() {
   if (Capacitor.getPlatform() !== "android") return;
   try {
-    // Clean up old silent channel so user doesn't see duplicate channels in Settings
-    await LocalNotifications.deleteChannel({ id: OLD_CHANNEL_ID }).catch(() => {});
+    for (const oldId of OLD_CHANNEL_IDS) {
+      await LocalNotifications.deleteChannel({ id: oldId }).catch(() => {});
+    }
 
     await LocalNotifications.createChannel({
-      id: CHANNEL_ID,
-      name: "Pengingat Absensi (Suara)",
-      description: "Alarm suara & notifikasi jadwal absen masuk dan pulang FAST ABSEN",
-      importance: 5, // MAX importance: popup heads-up + sound + vibration
-      visibility: 1, // PUBLIC on lock screen
-      sound: ALARM_SOUND,
+      id: CHANNEL_MASUK_ID,
+      name: "Alarm Absen Masuk (Keras)",
+      description: "Alarm suara keras jadwal absen masuk kerja (08:30 WIB)",
+      importance: 5,
+      visibility: 1,
+      sound: SOUND_MASUK,
+      vibration: true,
+      lights: true,
+      lightColor: "#F59E0B",
+    });
+
+    await LocalNotifications.createChannel({
+      id: CHANNEL_PULANG_ID,
+      name: "Alarm Absen Pulang (Keras)",
+      description: "Alarm suara keras jadwal absen pulang kerja (17:00 / Sabtu 12:00 WIB)",
+      importance: 5,
+      visibility: 1,
+      sound: SOUND_PULANG,
       vibration: true,
       lights: true,
       lightColor: "#0F766E",
@@ -77,10 +92,9 @@ export async function cancelAttendanceReminders(): Promise<void> {
 
 /**
  * Schedules repeating weekly native Android alarms directly on the device:
- * - Mon–Sat 08:30 WIB: Absen Masuk
- * - Mon–Fri 17:00 WIB: Absen Pulang
- * - Sat     12:00 WIB: Absen Pulang (Sabtu)
- * Uses bundled res/raw/absen_alarm.wav so sound plays reliably on every Android phone.
+ * - Mon–Sat 08:30 WIB: Absen Masuk (loud absen_masuk.wav)
+ * - Mon–Fri 17:00 WIB: Absen Pulang (loud absen_pulang.wav)
+ * - Sat     12:00 WIB: Absen Pulang Sabtu (loud absen_pulang.wav)
  */
 export async function scheduleAttendanceReminders(
   employeeName: string,
@@ -92,7 +106,7 @@ export async function scheduleAttendanceReminders(
     const perm = await getNativeNotificationPermission();
     if (perm !== "granted") return false;
 
-    await ensureAndroidChannel();
+    await ensureAndroidChannels();
     await cancelAttendanceReminders();
 
     if (isFieldWorker) {
@@ -107,14 +121,14 @@ export async function scheduleAttendanceReminders(
         id: 100 + weekday,
         title: "⏰ Waktunya Absen Masuk!",
         body: `Halo ${employeeName}, sudah jam 08:30 WIB. Segera lakukan absen masuk sebelum 09:00 WIB.`,
-        channelId: CHANNEL_ID,
-        sound: ALARM_SOUND,
+        channelId: CHANNEL_MASUK_ID,
+        sound: SOUND_MASUK,
         schedule: {
           on: { weekday, hour: 8, minute: 30 },
           allowWhileIdle: true,
         },
         smallIcon: "ic_launcher",
-        iconColor: "#0F766E",
+        iconColor: "#F59E0B",
       });
     }
 
@@ -124,8 +138,8 @@ export async function scheduleAttendanceReminders(
         id: 110 + weekday,
         title: "🔔 Waktunya Absen Pulang!",
         body: `Halo ${employeeName}, sudah jam 17:00 WIB. Jam kerja hari ini selesai, silakan absen pulang.`,
-        channelId: CHANNEL_ID,
-        sound: ALARM_SOUND,
+        channelId: CHANNEL_PULANG_ID,
+        sound: SOUND_PULANG,
         schedule: {
           on: { weekday, hour: 17, minute: 0 },
           allowWhileIdle: true,
@@ -140,8 +154,8 @@ export async function scheduleAttendanceReminders(
       id: 117,
       title: "🔔 Waktunya Absen Pulang (Sabtu)!",
       body: `Halo ${employeeName}, sudah jam 12:00 WIB. Silakan lakukan absen pulang hari ini.`,
-      channelId: CHANNEL_ID,
-      sound: ALARM_SOUND,
+      channelId: CHANNEL_PULANG_ID,
+      sound: SOUND_PULANG,
       schedule: {
         on: { weekday: 7, hour: 12, minute: 0 },
         allowWhileIdle: true,
@@ -159,8 +173,7 @@ export async function scheduleAttendanceReminders(
 }
 
 /**
- * Schedules a one-shot native test notification 5 seconds from now so users can
- * lock their screen / close the APK and confirm both popup + sound work.
+ * Schedules a one-shot loud native test notification 5 seconds from now.
  */
 export async function sendTestNativeNotification(
   employeeName: string,
@@ -175,23 +188,23 @@ export async function sendTestNativeNotification(
       if (!granted) return false;
     }
 
-    await ensureAndroidChannel();
+    await ensureAndroidChannels();
     await LocalNotifications.cancel({ notifications: [{ id: TEST_NOTIF_ID }] }).catch(() => {});
 
     await LocalNotifications.schedule({
       notifications: [
         {
           id: TEST_NOTIF_ID,
-          title: "✅ Tes Notif APK FAST ABSEN Berhasil!",
-          body: `Mantap ${employeeName}! Notif absen masuk (08:30) & pulang (17:00) sekarang lengkap dengan suara.`,
-          channelId: CHANNEL_ID,
-          sound: ALARM_SOUND,
+          title: "⏰ Tes Alarm Keras FAST ABSEN!",
+          body: `Halo ${employeeName}! Ini contoh suara keras alarm absen masuk & pulang.`,
+          channelId: CHANNEL_MASUK_ID,
+          sound: SOUND_MASUK,
           schedule: {
             at: new Date(Date.now() + delaySeconds * 1000),
             allowWhileIdle: true,
           },
           smallIcon: "ic_launcher",
-          iconColor: "#0F766E",
+          iconColor: "#F59E0B",
         },
       ],
     });
