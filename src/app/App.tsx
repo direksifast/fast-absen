@@ -499,9 +499,11 @@ export default function App() {
   if (loading) {
     return (
       <div className="min-h-dvh bg-background flex flex-col items-center justify-center p-6">
-        <div className="w-14 h-14 bg-primary rounded-2xl flex items-center justify-center shadow-lg shadow-primary/25 mb-4 animate-pulse">
-          <ClipboardList className="w-7 h-7 text-white" />
-        </div>
+        <img
+          src="/pwa-192x192.png"
+          alt="FAST ABSEN"
+          className="w-16 h-16 rounded-2xl shadow-lg shadow-teal-900/20 mb-4 animate-pulse object-cover"
+        />
         <p className="font-bold text-foreground text-base tracking-tight">FAST ABSEN</p>
         <p className="text-xs text-muted-foreground mt-1">Memuat data absensi…</p>
       </div>
@@ -721,9 +723,11 @@ function LoginSelectionView({
       <div className="w-full max-w-md relative z-10">
         {/* Brand & live clock */}
         <div className="text-center mb-7">
-          <div className="w-16 h-16 bg-gradient-to-br from-teal-700 to-teal-500 rounded-2xl flex items-center justify-center mx-auto mb-4 shadow-lg shadow-teal-900/20">
-            <ClipboardList className="w-8 h-8 text-white" />
-          </div>
+          <img
+            src="/pwa-192x192.png"
+            alt="FAST ABSEN"
+            className="w-18 h-18 rounded-2xl mx-auto mb-4 shadow-xl shadow-teal-900/25 object-cover ring-4 ring-white/80"
+          />
           <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight">
             FAST ABSEN
           </h1>

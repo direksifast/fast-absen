@@ -321,9 +321,11 @@ export function AdminView({
       <aside className="hidden lg:flex flex-col w-64 bg-slate-900 text-white shrink-0 sticky top-0 h-dvh">
         <div className="px-6 py-6 border-b border-white/10">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-teal-600 flex items-center justify-center shadow-lg shadow-teal-900/40">
-              <ClipboardList className="w-5 h-5 text-white" />
-            </div>
+            <img
+              src="/pwa-192x192.png"
+              alt="FAST ABSEN"
+              className="w-10 h-10 rounded-xl shadow-lg shadow-teal-900/40 object-cover shrink-0"
+            />
             <div>
               <span className="font-extrabold text-base tracking-tight block leading-tight">
                 FAST ABSEN
@@ -373,9 +375,11 @@ export function AdminView({
       <div className="lg:hidden sticky top-0 z-30 bg-card border-b border-border shadow-xs">
         <header className="bg-slate-900 text-white px-4 py-3.5 flex items-center justify-between pt-safe">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-teal-600 flex items-center justify-center">
-              <ClipboardList className="w-4 h-4 text-white" />
-            </div>
+            <img
+              src="/pwa-192x192.png"
+              alt="FAST ABSEN"
+              className="w-8 h-8 rounded-lg object-cover shrink-0"
+            />
             <div>
               <span className="font-bold text-sm leading-tight block">FAST ABSEN</span>
               <span className="text-[10px] text-slate-400 block leading-none mt-0.5">
