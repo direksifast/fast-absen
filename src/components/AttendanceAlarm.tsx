@@ -16,6 +16,13 @@ import { getTodayStr, getServerTime, isMedianApp } from "../utils";
 import { soundService } from "../utils/sound";
 import { NotificationService } from "../utils/notification";
 import { registerPushNotification } from "../utils/pushSubscription";
+import {
+  isCapacitorNative,
+  getNativeNotificationPermission,
+  requestNativeNotificationPermission,
+  scheduleAttendanceReminders,
+  sendTestNativeNotification,
+} from "../utils/nativeNotifications";
 
 interface AttendanceAlarmProps {
   employee: Employee;
@@ -31,7 +38,9 @@ export function AttendanceAlarm({ employee, todayRecord, onGoToScan }: Attendanc
   const [notifPermission, setNotifPermission] = useState<NotificationPermission>(
     NotificationService.getPermission()
   );
+  const [nativePerm, setNativePerm] = useState<"granted" | "denied" | "prompt">("prompt");
   const hasTriggeredRef = useRef<{ inDate?: string; outDate?: string }>({});
+  const inCapacitor = isCapacitorNative();
 
   useEffect(() => {
     const handleFirstInteraction = () => {
@@ -42,7 +51,14 @@ export function AttendanceAlarm({ employee, todayRecord, onGoToScan }: Attendanc
     window.addEventListener("click", handleFirstInteraction);
     window.addEventListener("touchstart", handleFirstInteraction);
 
-    if (!isMedianApp() && NotificationService.getPermission() === "granted") {
+    if (inCapacitor) {
+      getNativeNotificationPermission().then((status) => {
+        setNativePerm(status);
+        if (status === "granted") {
+          scheduleAttendanceReminders(employee.name, employee.isFieldWorker).catch(() => {});
+        }
+      });
+    } else if (!isMedianApp() && NotificationService.getPermission() === "granted") {
       registerPushNotification(employee.id).catch((err) => {
         console.warn("[AttendanceAlarm] Push registration warning:", err);
       });
@@ -52,7 +68,7 @@ export function AttendanceAlarm({ employee, todayRecord, onGoToScan }: Attendanc
       window.removeEventListener("click", handleFirstInteraction);
       window.removeEventListener("touchstart", handleFirstInteraction);
     };
-  }, [employee.id]);
+  }, [employee.id, employee.name, employee.isFieldWorker, inCapacitor]);
 
   useEffect(() => {
     const checkAlarmTime = () => {
@@ -141,6 +157,30 @@ export function AttendanceAlarm({ employee, todayRecord, onGoToScan }: Attendanc
   const [showGuideModal, setShowGuideModal] = useState(false);
 
   const handleEnableNotification = async () => {
+    if (inCapacitor) {
+      const granted = await requestNativeNotificationPermission();
+      const status = await getNativeNotificationPermission();
+      setNativePerm(status);
+      if (granted) {
+        const scheduled = await scheduleAttendanceReminders(
+          employee.name,
+          employee.isFieldWorker
+        );
+        if (scheduled) {
+          setTestResult(
+            employee.isFieldWorker
+              ? "Izin notifikasi aktif (karyawan lapangan tidak dijadwalkan alarm rutin)."
+              : "Jadwal notif otomatis aktif! Masuk 08:30 (Sen–Sab) & Pulang 17:00 (Sabtu 12:00) WIB."
+          );
+        } else {
+          setTestResult("Izin aktif, namun penjadwalan alarm gagal. Coba buka ulang APK.");
+        }
+      } else {
+        setTestResult("Izin notifikasi ditolak. Aktifkan di Pengaturan HP → Aplikasi → FAST ABSEN → Notifikasi.");
+      }
+      return;
+    }
+
     const granted = await NotificationService.requestPermission();
     setNotifPermission(NotificationService.getPermission());
     if (granted) {
@@ -155,6 +195,19 @@ export function AttendanceAlarm({ employee, todayRecord, onGoToScan }: Attendanc
       }
     } else {
       setTestResult("Izin notifikasi ditolak. Aktifkan di pengaturan browser/HP.");
+    }
+  };
+
+  const handleTestNativePopup = async () => {
+    setTestingPush(true);
+    setTestResult(null);
+    const ok = await sendTestNativeNotification(employee.name, 5);
+    setTestingPush(false);
+    if (ok) {
+      setExpanded(true);
+      setTestResult("Notif tes dikirim dalam 5 detik! Tutup APK atau kunci layar HP sekarang.");
+    } else {
+      setTestResult("Gagal menjadwalkan notif tes. Pastikan izin notifikasi diaktifkan.");
     }
   };
 
@@ -225,7 +278,21 @@ export function AttendanceAlarm({ employee, todayRecord, onGoToScan }: Attendanc
             />
           </button>
 
-          {inMedian ? (
+          {inCapacitor ? (
+            nativePerm !== "granted" ? (
+              <button
+                type="button"
+                onClick={handleEnableNotification}
+                className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-amber-500 text-white hover:bg-amber-600 transition-colors shrink-0 shadow-xs"
+              >
+                Aktifkan
+              </button>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-50 text-emerald-700 rounded-full text-[11px] font-semibold border border-emerald-200 shrink-0">
+                <Bell className="w-3 h-3" /> Jadwal Aktif
+              </span>
+            )
+          ) : inMedian ? (
             <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-teal-50 text-teal-700 rounded-full text-[11px] font-semibold border border-teal-200 shrink-0">
               <Smartphone className="w-3 h-3" /> Mode App
             </span>
@@ -294,6 +361,22 @@ export function AttendanceAlarm({ employee, todayRecord, onGoToScan }: Attendanc
                 <Volume2 className="w-3.5 h-3.5" />
                 {testingSound === "out" ? "Stop" : "Nada Pulang"}
               </button>
+
+              {inCapacitor && nativePerm === "granted" && (
+                <button
+                  type="button"
+                  onClick={handleTestNativePopup}
+                  disabled={testingPush}
+                  className="flex-1 min-w-[110px] px-3 py-2 rounded-xl text-xs font-semibold bg-sky-50 text-sky-700 border border-sky-200 hover:bg-sky-100 transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  {testingPush ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Smartphone className="w-3.5 h-3.5" />
+                  )}
+                  {testingPush ? "Mengatur…" : "Tes Notif (5 dtk)"}
+                </button>
+              )}
 
               {!inMedian && notifPermission === "granted" && (
                 <button
