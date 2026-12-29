@@ -1,12 +1,21 @@
+import { Capacitor } from "@capacitor/core";
+
 let timeOffset = 0;
 
 export const OVERTIME_MAX_HOUR = 4; // 04:00 WIB (Subuh)
 export const OVERTIME_MAX_TIME = "04:00";
 
-export function isMedianApp(): boolean {
-  if (typeof navigator === "undefined") return false;
-  const ua = navigator.userAgent.toLowerCase();
+export function isNativeApp(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    if (Capacitor.isNativePlatform()) return true;
+  } catch {}
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent.toLowerCase() : "";
   return ua.includes("median") || ua.includes("gonative");
+}
+
+export function isMedianApp(): boolean {
+  return isNativeApp();
 }
 
 export async function syncServerTime() {
