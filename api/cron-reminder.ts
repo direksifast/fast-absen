@@ -42,10 +42,72 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   let type = req.query.type as string;
   const isTest = req.query.test === 'true';
 
+  // Helper: Auto-close expired overtime sessions (cutoff 04:00 WIB)
+  const autoCloseExpiredOvertime = async () => {
+    try {
+      const nowUtcMs = Date.now();
+      const wibNow = new Date(nowUtcMs + 7 * 60 * 60 * 1000);
+      const wibHour = wibNow.getUTCHours();
+      const todayWib = wibNow.toISOString().slice(0, 10);
+      const yesterdayWibDate = new Date(wibNow.getTime() - 24 * 60 * 60 * 1000);
+      const yesterdayWib = yesterdayWibDate.toISOString().slice(0, 10);
+
+      const { data: openOvertime, error: otErr } = await supabase
+        .from('attendance')
+        .select('id, date, lembur_in, lembur_out')
+        .not('lembur_in', 'is', null)
+        .is('lembur_out', null);
+
+      if (otErr || !openOvertime || openOvertime.length === 0) {
+        return 0;
+      }
+
+      let closedCount = 0;
+      for (const rec of openOvertime) {
+        const startHour = parseInt(String(rec.lembur_in || '').split(':')[0] || '17', 10);
+        const expired =
+          rec.date < yesterdayWib ||
+          (rec.date === yesterdayWib && wibHour >= 4) ||
+          (rec.date === todayWib && startHour < 4 && wibHour >= 4);
+
+        if (expired) {
+          const { error: updErr } = await supabase
+            .from('attendance')
+            .update({ lembur_out: '04:00' })
+            .eq('id', rec.id);
+          if (!updErr) closedCount++;
+        }
+      }
+      return closedCount;
+    } catch (e) {
+      console.error('[CronReminder] autoCloseExpiredOvertime error:', e);
+      return 0;
+    }
+  };
+
+  // Run overtime cutoff explicitly when requested
+  if (type === 'overtime_cutoff') {
+    const closedCount = await autoCloseExpiredOvertime();
+    return res.status(200).json({
+      success: true,
+      triggerType: 'overtime_cutoff',
+      closedOvertimeCount: closedCount,
+    });
+  }
+
+  // Always opportunistically close any expired overtime sessions on cron hits
+  const closedOvertimeCount = await autoCloseExpiredOvertime();
+
   // Otomatis tentukan tipe notifikasi jika tidak dispesifikasikan (UTC+7 WIB)
   if (!type || type === 'auto') {
     const wibHour = (new Date().getUTCHours() + 7) % 24;
-    if (wibHour >= 5 && wibHour < 12) {
+    if (wibHour >= 3 && wibHour < 5) {
+      return res.status(200).json({
+        success: true,
+        triggerType: 'overtime_cutoff',
+        closedOvertimeCount,
+      });
+    } else if (wibHour >= 5 && wibHour < 12) {
       type = 'in';
     } else {
       type = 'out';
@@ -135,6 +197,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(200).json({
       success: true,
       triggerType: type,
+      closedOvertimeCount,
       totalSubscriptions: subscriptions.length,
       sentCount,
       failedCount,

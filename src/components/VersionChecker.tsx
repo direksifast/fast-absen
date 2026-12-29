@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { Sparkles, RefreshCw, X, ArrowUpRight } from "lucide-react";
+import { Sparkles, RefreshCw, X } from "lucide-react";
 
 interface VersionData {
   version: string;
@@ -14,11 +14,10 @@ export function VersionChecker() {
 
   const currentVersionRef = useRef<string | null>(null);
   const isCheckingRef = useRef(false);
-  const countdownIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const countdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   const forceReload = useCallback(() => {
     setIsReloading(true);
-    // Reload from server bypassing cache if possible
     window.location.reload();
   }, []);
 
@@ -27,7 +26,6 @@ export function VersionChecker() {
     isCheckingRef.current = true;
 
     try {
-      // Add timestamp query parameter to bypass browser/CDN cache
       const res = await fetch(`/version.json?t=${Date.now()}`, {
         cache: "no-store",
         headers: {
@@ -36,36 +34,28 @@ export function VersionChecker() {
         },
       });
 
-      if (!res.ok) {
-        isCheckingRef.current = false;
-        return;
-      }
+      if (!res.ok) return;
 
       const data: VersionData = await res.json();
       const serverVersion = data.version;
 
       if (!currentVersionRef.current) {
-        // First load: store the current version
         currentVersionRef.current = serverVersion;
       } else if (serverVersion !== currentVersionRef.current) {
-        // A new version deployment is detected!
-        console.log(`[VersionChecker] New version detected! Current: ${currentVersionRef.current}, Server: ${serverVersion}`);
+        setHasUpdate(true);
         forceReload();
       }
-    } catch (err) {
-      console.warn("[VersionChecker] Failed to fetch version info:", err);
+    } catch {
+      // ignore transient network failures
     } finally {
       isCheckingRef.current = false;
     }
   }, [forceReload]);
 
-  // Handle global Vite chunk load errors (Safety Net)
   useEffect(() => {
-    const handlePreloadError = (e: Event) => {
-      console.warn("[VersionChecker] Preload error detected, triggering auto-recovery reload...", e);
+    const handlePreloadError = () => {
       forceReload();
     };
-
     const handleWindowError = (e: ErrorEvent) => {
       if (
         e.message &&
@@ -73,7 +63,6 @@ export function VersionChecker() {
           e.message.includes("Importing a module script failed") ||
           e.message.includes("Loading chunk"))
       ) {
-        console.warn("[VersionChecker] Chunk load error detected, reloading...", e.message);
         forceReload();
       }
     };
@@ -87,19 +76,11 @@ export function VersionChecker() {
     };
   }, [forceReload]);
 
-  // Periodic polling & Visibility Change Handler
   useEffect(() => {
-    // Initial check
     checkVersion();
-
-    // Check every 30 seconds
     const interval = setInterval(checkVersion, 30000);
-
-    // Check immediately when user switches back to this tab or unlocks screen
     const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        checkVersion();
-      }
+      if (document.visibilityState === "visible") checkVersion();
     };
 
     document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -112,10 +93,8 @@ export function VersionChecker() {
     };
   }, [checkVersion]);
 
-  // Countdown timer logic for Toast UI
   useEffect(() => {
     if (!hasUpdate || dismissed) return;
-
     setCountdown(5);
     countdownIntervalRef.current = setInterval(() => {
       setCountdown((prev) => {
@@ -129,79 +108,59 @@ export function VersionChecker() {
     }, 1000);
 
     return () => {
-      if (countdownIntervalRef.current) {
-        clearInterval(countdownIntervalRef.current);
-      }
+      if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
     };
   }, [hasUpdate, dismissed, forceReload]);
 
   if (!hasUpdate || dismissed) return null;
 
   return (
-    <div
-      className="fixed bottom-5 right-5 left-5 md:left-auto md:max-w-md z-[9999] bg-slate-900/95 text-white p-4 rounded-2xl shadow-2xl border border-primary/40 backdrop-blur-lg animate-in slide-in-from-bottom-5 duration-300 overflow-hidden"
-      style={{ animation: "fadeInUp 0.4s cubic-bezier(0.16, 1, 0.3, 1)" }}
-    >
-      <style>{`
-        @keyframes fadeInUp {
-          from { opacity: 0; transform: translateY(20px) scale(0.96); }
-          to { opacity: 1; transform: translateY(0) scale(1); }
-        }
-        @keyframes progressShrink {
-          from { width: 100%; }
-          to { width: 0%; }
-        }
-      `}</style>
-
-      {/* Top Animated Progress Line */}
-      <div className="absolute top-0 left-0 right-0 h-1 bg-muted/20 overflow-hidden">
+    <div className="fixed bottom-5 right-4 left-4 md:left-auto md:max-w-sm z-[9999] bg-card text-foreground p-4 rounded-2xl shadow-2xl border border-teal-200 overflow-hidden">
+      <div className="absolute top-0 left-0 right-0 h-1 bg-muted overflow-hidden">
         <div
-          className="h-full bg-gradient-to-r from-blue-500 via-indigo-500 to-emerald-400 transition-all duration-1000 linear"
+          className="h-full bg-teal-600 transition-all duration-1000 linear"
           style={{ width: `${(countdown / 5) * 100}%` }}
         />
       </div>
 
-      <div className="flex items-start gap-3.5 pt-1">
-        <div className="w-10 h-10 rounded-xl bg-primary/20 border border-primary/40 flex items-center justify-center shrink-0 text-primary-foreground animate-pulse">
-          <Sparkles className="w-5 h-5 text-amber-400" />
+      <div className="flex items-start gap-3 pt-1">
+        <div className="w-9 h-9 rounded-xl bg-teal-50 border border-teal-200 flex items-center justify-center shrink-0">
+          <Sparkles className="w-4 h-4 text-teal-600" />
         </div>
 
         <div className="flex-1 min-w-0">
-          <div className="flex items-center justify-between">
-            <h4 className="font-bold text-sm text-white flex items-center gap-1.5">
-              Fitur Baru Tersedia!
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                Update Vercel
-              </span>
-            </h4>
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="font-bold text-sm text-foreground">Pembaruan Tersedia</h4>
             <button
+              type="button"
               onClick={() => setDismissed(true)}
-              className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors"
-              title="Tunda notifikasi"
+              className="text-muted-foreground hover:text-foreground p-1 rounded-lg hover:bg-muted transition-colors"
+              title="Tunda"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-            Sistem diperbarui otomatis dalam <span className="font-bold text-amber-300 text-sm">{countdown}</span> detik agar fitur baru langsung aktif.
+          <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+            Memperbarui otomatis dalam <span className="font-bold text-teal-700">{countdown}</span> detik…
           </p>
 
           <div className="flex items-center gap-2 mt-3">
             <button
+              type="button"
               onClick={forceReload}
               disabled={isReloading}
-              className="flex-1 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white py-2 px-3.5 rounded-xl font-semibold text-xs flex items-center justify-center gap-2 shadow-md hover:shadow-indigo-500/20 active:scale-95 transition-all"
+              className="flex-1 bg-primary hover:bg-primary/90 text-primary-foreground py-2 px-3 rounded-xl font-semibold text-xs flex items-center justify-center gap-1.5 transition-all"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isReloading ? "animate-spin" : ""}`} />
-              {isReloading ? "Memperbarui..." : "Update Sekarang"}
+              {isReloading ? "Memperbarui…" : "Muat Ulang"}
             </button>
-
             <button
+              type="button"
               onClick={() => setDismissed(true)}
-              className="px-3 py-2 text-xs text-slate-300 hover:text-white bg-white/5 hover:bg-white/10 rounded-xl font-medium transition-colors"
+              className="px-3 py-2 text-xs text-muted-foreground hover:text-foreground bg-muted hover:bg-muted/80 rounded-xl font-medium transition-colors"
             >
-              Tunda 5 Mnt
+              Nanti
             </button>
           </div>
         </div>

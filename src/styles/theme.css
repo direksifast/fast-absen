@@ -2,84 +2,47 @@
 
 :root {
   --font-size: 15px;
-  --font-sans: 'Plus Jakarta Sans', sans-serif;
-  --font-mono: 'Geist Mono', monospace;
-  --background: #0a192f; /* Deep Navy */
-  --foreground: #f8fafc; 
-  --card: #112240; /* Lighter Navy */
-  --card-foreground: #f8fafc;
-  --popover: #112240;
-  --popover-foreground: #f8fafc;
-  --primary: #fbbf24; /* Amber 400 - Warm Yellow */
-  --primary-foreground: #0a192f; /* Deep Navy text for contrast */
-  --secondary: #1e2d4a; /* Slate-like Navy */
-  --secondary-foreground: #f1f5f9;
-  --muted: #1e2d4a; 
-  --muted-foreground: #94a3b8;
-  --accent: #f59e0b; /* Amber 500 */
-  --accent-foreground: #0a192f;
-  --destructive: #ef4444;
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, monospace;
+
+  /* Clean, Calm Enterprise Slate + Deep Teal Palette */
+  --background: #f4f7fb;
+  --foreground: #0f172a;
+  --card: #ffffff;
+  --card-foreground: #0f172a;
+  --popover: #ffffff;
+  --popover-foreground: #0f172a;
+  --primary: #0f766e;
+  --primary-foreground: #ffffff;
+  --secondary: #f0fdfa;
+  --secondary-foreground: #115e59;
+  --muted: #eef2f7;
+  --muted-foreground: #64748b;
+  --accent: #0d9488;
+  --accent-foreground: #ffffff;
+  --destructive: #dc2626;
   --destructive-foreground: #ffffff;
-  --border: #1e2d4a;
-  --input: transparent;
-  --input-background: #112240;
-  --switch-background: #1e2d4a;
+  --border: #e2e8f0;
+  --input: #cbd5e1;
+  --input-background: #f8fafc;
+  --switch-background: #cbd5e1;
   --font-weight-medium: 600;
   --font-weight-normal: 400;
-  --ring: #fbbf24;
-  --chart-1: #fbbf24;
-  --chart-2: #34d399;
-  --chart-3: #60a5fa;
+  --ring: #0d9488;
+  --chart-1: #0f766e;
+  --chart-2: #10b981;
+  --chart-3: #f59e0b;
   --chart-4: #ef4444;
-  --chart-5: #a78bfa;
-  --radius: 0.5rem;
-  --sidebar: #112240;
+  --chart-5: #6366f1;
+  --radius: 0.75rem;
+  --sidebar: #0f172a;
   --sidebar-foreground: #f8fafc;
-  --sidebar-primary: #fbbf24;
-  --sidebar-primary-foreground: #0a192f;
-  --sidebar-accent: #1e2d4a;
+  --sidebar-primary: #14b8a6;
+  --sidebar-primary-foreground: #0f172a;
+  --sidebar-accent: #1e293b;
   --sidebar-accent-foreground: #f8fafc;
-  --sidebar-border: rgba(255,255,255,0.1);
-  --sidebar-ring: rgba(255,255,255,0.2);
-}
-
-.dark {
-  --background: #0a192f;
-  --foreground: #f8fafc; 
-  --card: #112240;
-  --card-foreground: #f8fafc;
-  --popover: #112240;
-  --popover-foreground: #f8fafc;
-  --primary: #fbbf24;
-  --primary-foreground: #0a192f;
-  --secondary: #1e2d4a;
-  --secondary-foreground: #f1f5f9;
-  --muted: #1e2d4a; 
-  --muted-foreground: #94a3b8;
-  --accent: #f59e0b;
-  --accent-foreground: #0a192f;
-  --destructive: #ef4444;
-  --destructive-foreground: #ffffff;
-  --border: #1e2d4a;
-  --input: transparent;
-  --input-background: #112240;
-  --switch-background: #1e2d4a;
-  --font-weight-medium: 500;
-  --font-weight-normal: 400;
-  --ring: #fbbf24;
-  --chart-1: #fbbf24;
-  --chart-2: #34d399;
-  --chart-3: #60a5fa;
-  --chart-4: #ef4444;
-  --chart-5: #a78bfa;
-  --sidebar: #112240;
-  --sidebar-foreground: #f8fafc;
-  --sidebar-primary: #fbbf24;
-  --sidebar-primary-foreground: #0a192f;
-  --sidebar-accent: #1e2d4a;
-  --sidebar-accent-foreground: #f8fafc;
-  --sidebar-border: rgba(255,255,255,0.1);
-  --sidebar-ring: rgba(255,255,255,0.2);
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --sidebar-ring: #14b8a6;
 }
 
 @theme inline {
@@ -126,60 +89,56 @@
 @layer base {
   * {
     @apply border-border outline-ring/50;
+    -webkit-tap-highlight-color: transparent;
   }
-
-  body {
-    @apply bg-background text-foreground;
-  }
-
-  /**
-  * Default typography styles for HTML elements (h1-h4, p, label, button, input).
-  * These are in @layer base, so Tailwind utility classes (like text-sm, text-lg) automatically override them.
-  */
 
   html {
     font-size: var(--font-size);
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
   }
 
-  h1 {
-    font-size: var(--text-2xl);
-    font-weight: var(--font-weight-medium);
-    line-height: 1.5;
+  body {
+    @apply bg-background text-foreground antialiased;
+    min-height: 100dvh;
+    overflow-x: hidden;
   }
 
-  h2 {
-    font-size: var(--text-xl);
-    font-weight: var(--font-weight-medium);
-    line-height: 1.5;
-  }
-
-  h3 {
-    font-size: var(--text-lg);
-    font-weight: var(--font-weight-medium);
-    line-height: 1.5;
-  }
-
-  h4 {
-    font-size: var(--text-base);
-    font-weight: var(--font-weight-medium);
-    line-height: 1.5;
-  }
-
-  label {
-    font-size: var(--text-base);
-    font-weight: var(--font-weight-medium);
-    line-height: 1.5;
+  /* Prevent iOS Safari auto-zoom on input focus */
+  @media (max-width: 767px) {
+    input:not([type="checkbox"]):not([type="radio"]),
+    select,
+    textarea {
+      font-size: 16px;
+    }
   }
 
   button {
-    font-size: var(--text-base);
-    font-weight: var(--font-weight-medium);
-    line-height: 1.5;
+    cursor: pointer;
   }
 
-  input {
-    font-size: var(--text-base);
-    font-weight: var(--font-weight-normal);
-    line-height: 1.5;
+  button:disabled {
+    cursor: not-allowed;
   }
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }

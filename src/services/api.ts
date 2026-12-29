@@ -99,7 +99,7 @@ export const api = {
   // --- Employees ---
   getEmployees: async (): Promise<Employee[]> => {
     const { data, error } = await supabase.from('employees').select('*').order('id', { ascending: true });
-    if (error) { console.error("Error getEmployees:", error); return []; }
+    if (error) { console.error("Error getEmployees:", error); throw error; }
     const emps = toCamel(data) as Employee[];
     return emps.filter(e => e.id !== '__APP_SETTINGS__');
   },
@@ -132,7 +132,7 @@ export const api = {
     }
     
     const { data, error } = await query;
-    if (error) { console.error("Error getAttendance:", error); return []; }
+    if (error) { console.error("Error getAttendance:", error); throw error; }
     return toCamel(data);
   },
 
@@ -144,7 +144,7 @@ export const api = {
   // --- Leave Requests ---
   getLeaveRequests: async (): Promise<LeaveRequest[]> => {
     const { data, error } = await supabase.from('leave_requests').select('*');
-    if (error) { console.error("Error getLeaveRequests:", error); return []; }
+    if (error) { console.error("Error getLeaveRequests:", error); throw error; }
     return toCamel(data);
   },
 

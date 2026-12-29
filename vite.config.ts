@@ -20,8 +20,6 @@ function figmaAssetResolver() {
 export default defineConfig({
   plugins: [
     figmaAssetResolver(),
-    // The React and Tailwind plugins are both required for Make, even if
-    // Tailwind is not being actively used – do not remove them
     basicSsl(),
     react(),
     tailwindcss(),
@@ -35,13 +33,44 @@ export default defineConfig({
         skipWaiting: true,
         clientsClaim: true,
         importScripts: ['/custom-sw-push.js'],
+        runtimeCaching: [
+          {
+            // Cache face-api.js model weights so iOS & Android load Face Scan instantly after first download
+            urlPattern: /^https:\/\/cdn\.jsdelivr\.net\/gh\/justadudewhohacks\/face-api\.js/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'face-api-models-v1',
+              expiration: {
+                maxEntries: 30,
+                maxAgeSeconds: 60 * 60 * 24 * 90, // 90 days
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
+            urlPattern: /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\/.*/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'google-fonts-cache',
+              expiration: {
+                maxEntries: 20,
+                maxAgeSeconds: 60 * 60 * 24 * 365,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+        ],
       },
       manifest: {
         name: 'FAST ABSEN',
         short_name: 'FAST ABSEN',
-        description: 'Sistem Absensi Karyawan Tercepat',
-        theme_color: '#0A192F',
-        background_color: '#0A192F',
+        description: 'Sistem Absensi Karyawan Modern & Cepat',
+        theme_color: '#0F766E',
+        background_color: '#F4F7FB',
         display: 'standalone',
         icons: [
           {
@@ -61,11 +90,8 @@ export default defineConfig({
   ],
   resolve: {
     alias: {
-      // Alias @ to the src directory
       '@': path.resolve(__dirname, './src'),
     },
   },
-
-  // File types to support raw imports. Never add .css, .tsx, or .ts files to this.
   assetsInclude: ['**/*.svg', '**/*.csv'],
 })

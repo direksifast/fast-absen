@@ -1,7 +1,6 @@
 import { useState, useEffect } from "react";
-import { Download } from "lucide-react";
+import { Download, Smartphone } from "lucide-react";
 
-// Mencegah TypeScript error untuk properti yang tidak ada di standar Window
 interface BeforeInstallPromptEvent extends Event {
   readonly platforms: string[];
   readonly userChoice: Promise<{
@@ -16,15 +15,12 @@ export function InstallPwaButton() {
   const [isInstalled, setIsInstalled] = useState(false);
 
   useEffect(() => {
-    // Cek apakah aplikasi sudah diinstal
     if (window.matchMedia("(display-mode: standalone)").matches) {
       setIsInstalled(true);
     }
 
     const handleBeforeInstallPrompt = (e: Event) => {
-      // Mencegah mini-infobar muncul secara otomatis di mobile
       e.preventDefault();
-      // Simpan event supaya bisa dipicu nanti
       setDeferredPrompt(e as BeforeInstallPromptEvent);
     };
 
@@ -44,16 +40,14 @@ export function InstallPwaButton() {
 
   const handleInstallClick = async () => {
     if (!deferredPrompt) {
-      alert("Untuk menginstall: Klik icon install (layar komputer/HP dengan panah bawah) di pojok kanan atas address bar browser lu. Atau buka menu browser -> pilih 'Install App' / 'Tambahkan ke Layar Utama'.");
+      alert(
+        "Cara install di HP:\n• iPhone (Safari): Tekan tombol Bagikan (Share) → 'Tambah ke Layar Utama'.\n• Android (Chrome): Buka menu titik tiga (⋮) → 'Install Aplikasi' / 'Tambahkan ke Layar Utama'."
+      );
       return;
     }
-    
-    // Tampilkan prompt install
+
     deferredPrompt.prompt();
-    
-    // Tunggu respon pengguna
     const { outcome } = await deferredPrompt.userChoice;
-    
     if (outcome === "accepted") {
       setDeferredPrompt(null);
       setIsInstalled(true);
@@ -61,25 +55,30 @@ export function InstallPwaButton() {
   };
 
   if (isInstalled) {
-    return null; // Sembunyikan tombol kalau sudah diinstal
+    return null;
   }
 
   return (
     <button
+      type="button"
       onClick={handleInstallClick}
-      className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-2xl p-4 flex items-center justify-between shadow-lg hover:shadow-xl hover:from-blue-700 hover:to-indigo-700 transition-all group mb-4 border border-blue-500/30"
+      className="w-full bg-gradient-to-r from-teal-700 to-teal-600 text-white rounded-2xl p-4 flex items-center justify-between gap-3 shadow-md shadow-teal-900/15 hover:from-teal-800 hover:to-teal-700 active:scale-[0.99] transition-all group"
     >
-      <div className="flex items-center gap-4">
-        <div className="w-12 h-12 bg-white/20 rounded-xl flex items-center justify-center backdrop-blur-sm group-hover:scale-105 transition-transform">
-          <Download className="w-6 h-6 text-white" />
+      <div className="flex items-center gap-3.5 min-w-0">
+        <div className="w-11 h-11 bg-white/15 rounded-xl flex items-center justify-center shrink-0 backdrop-blur-sm group-hover:scale-105 transition-transform">
+          <Smartphone className="w-5 h-5 text-white" />
         </div>
-        <div className="text-left">
-          <p className="font-bold text-white text-base">Install Shortcut Aplikasi</p>
-          <p className="text-xs text-blue-100">Biar absen lebih cepat dari layar utama</p>
+        <div className="text-left min-w-0">
+          <p className="font-bold text-white text-sm leading-tight truncate">
+            Pasang di Layar Utama
+          </p>
+          <p className="text-xs text-teal-100 mt-0.5 truncate">
+            Akses lebih cepat seperti aplikasi native
+          </p>
         </div>
       </div>
-      <div className="bg-white text-blue-700 px-4 py-2 rounded-lg font-bold text-xs shadow-sm">
-        Install
+      <div className="bg-white text-teal-800 px-3 py-1.5 rounded-xl font-bold text-xs shadow-sm flex items-center gap-1 shrink-0">
+        <Download className="w-3.5 h-3.5" /> Install
       </div>
     </button>
   );

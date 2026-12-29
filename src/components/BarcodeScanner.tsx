@@ -1,8 +1,226 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import * as faceapi from "face-api.js";
 import jsQR from "jsqr";
-import { Camera, CameraOff, X, AlertTriangle, QrCode, Scan, ScanFace, Eye, Upload } from "lucide-react";
+import {
+  Camera,
+  CameraOff,
+  AlertTriangle,
+  QrCode,
+  Scan,
+  ScanFace,
+  Upload,
+  MapPin,
+  Loader2,
+  CheckCircle2,
+  ShieldCheck,
+  Sparkles,
+} from "lucide-react";
 import { Employee, LocationData, AppSettings } from "../types";
+
+// ─── Module-level Face AI Singleton Cache (Loaded ONCE per session) ──────────
+const FACE_MODEL_URL =
+  "https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights";
+
+let faceModelsPromise: Promise<void> | null = null;
+let faceModelsLoaded = false;
+
+function detectIsIOS(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return (
+    /iP(hone|ad|od)/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)
+  );
+}
+
+/**
+ * Loads face-api.js models once, caches them in memory, and performs a tiny
+ * shader warm-up pass so iOS Safari WebGL does not stall on the first frame.
+ */
+async function ensureFaceModelsLoaded(
+  onProgress?: (label: string) => void
+): Promise<void> {
+  if (faceModelsLoaded) return;
+  if (faceModelsPromise) return faceModelsPromise;
+
+  faceModelsPromise = (async () => {
+    try {
+      onProgress?.("Memuat detektor wajah...");
+      await faceapi.nets.tinyFaceDetector.loadFromUri(FACE_MODEL_URL);
+
+      onProgress?.("Memuat pengenalan biometrik...");
+      await Promise.all([
+        faceapi.nets.faceLandmark68TinyNet.loadFromUri(FACE_MODEL_URL),
+        faceapi.nets.faceRecognitionNet.loadFromUri(FACE_MODEL_URL),
+      ]);
+
+      // Warm up WebGL shaders on a tiny dummy canvas so first real frame is fast on iOS
+      onProgress?.("Menyiapkan akselerasi kamera...");
+      try {
+        const warmCanvas = document.createElement("canvas");
+        warmCanvas.width = 160;
+        warmCanvas.height = 160;
+        const wCtx = warmCanvas.getContext("2d");
+        if (wCtx) {
+          wCtx.fillStyle = "#808080";
+          wCtx.fillRect(0, 0, 160, 160);
+          await faceapi.detectSingleFace(
+            warmCanvas,
+            new faceapi.TinyFaceDetectorOptions({ inputSize: 160, scoreThreshold: 0.9 })
+          );
+        }
+      } catch {
+        // Warm-up failure is non-fatal
+      }
+
+      faceModelsLoaded = true;
+    } catch (err) {
+      faceModelsPromise = null;
+      throw err;
+    }
+  })();
+
+  return faceModelsPromise;
+}
+
+/**
+ * Maps a bounding box from source canvas coordinates into displayed video box coordinates,
+ * accurately accounting for CSS `object-cover` cropping and horizontal mirroring.
+ */
+function mapBoxToObjectCover(
+  box: { x: number; y: number; width: number; height: number },
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number,
+  mirror: boolean
+) {
+  if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
+    return { x: 0, y: 0, width: 0, height: 0 };
+  }
+  const srcRatio = srcW / srcH;
+  const dstRatio = dstW / dstH;
+
+  let scale: number;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (srcRatio > dstRatio) {
+    // Source is wider than container: cropped horizontally
+    scale = dstH / srcH;
+    offsetX = (srcW * scale - dstW) / 2;
+  } else {
+    // Source is taller than container: cropped vertically
+    scale = dstW / srcW;
+    offsetY = (srcH * scale - dstH) / 2;
+  }
+
+  const width = box.width * scale;
+  const height = box.height * scale;
+  const rawX = box.x * scale - offsetX;
+  const y = box.y * scale - offsetY;
+  const x = mirror ? dstW - rawX - width : rawX;
+
+  return { x, y, width, height };
+}
+
+/**
+ * Wait until a video element has real frame dimensions ready for canvas draw / inference.
+ */
+function waitForVideoReady(video: HTMLVideoElement, timeoutMs = 4000): Promise<void> {
+  if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      video.removeEventListener("loadedmetadata", onReady);
+      video.removeEventListener("playing", onReady);
+      clearTimeout(timer);
+      resolve();
+    };
+    const onReady = () => {
+      if (video.videoWidth > 0 && video.videoHeight > 0) done();
+    };
+    const timer = setTimeout(done, timeoutMs);
+    video.addEventListener("loadedmetadata", onReady);
+    video.addEventListener("playing", onReady);
+  });
+}
+
+// ─── Reusable GPS Acquisition Helper (Fast with 30s cache) ──────────────────
+function acquireLocation(timeoutMs = 10000): Promise<LocationData> {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error("Browser tidak mendukung GPS."));
+      return;
+    }
+
+    let bestPos: GeolocationPosition | null = null;
+    let watchId: number | undefined;
+    let finished = false;
+
+    const cleanup = () => {
+      if (watchId !== undefined) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = undefined;
+      }
+      clearTimeout(timeoutId);
+    };
+
+    const timeoutId = setTimeout(() => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      if (bestPos) {
+        resolve({ lat: bestPos.coords.latitude, lng: bestPos.coords.longitude });
+      } else {
+        reject(new Error("Waktu tunggu GPS habis. Pastikan lokasi HP aktif."));
+      }
+    }, timeoutMs);
+
+    try {
+      watchId = navigator.geolocation.watchPosition(
+        (position) => {
+          if (finished) return;
+          if (!bestPos || position.coords.accuracy < bestPos.coords.accuracy) {
+            bestPos = position;
+          }
+          // Lock immediately once accuracy is reasonably good (<= 150m)
+          if (position.coords.accuracy <= 150) {
+            finished = true;
+            cleanup();
+            resolve({ lat: position.coords.latitude, lng: position.coords.longitude });
+          }
+        },
+        (error) => {
+          if (finished) return;
+          if (!bestPos) {
+            finished = true;
+            cleanup();
+            reject(
+              new Error(
+                error.code === error.PERMISSION_DENIED
+                  ? "Akses lokasi GPS ditolak. Izinkan lokasi di pengaturan browser/HP."
+                  : "Gagal mendapatkan lokasi GPS. Pastikan GPS aktif dan sinyal cukup."
+              )
+            );
+          }
+        },
+        {
+          enableHighAccuracy: true,
+          timeout: timeoutMs,
+          maximumAge: 30000, // Allow cached recent fix so iOS locks much faster
+        }
+      );
+    } catch {
+      finished = true;
+      cleanup();
+      reject(new Error("Gagal mengakses layanan GPS perangkat."));
+    }
+  });
+}
 
 export function BarcodeScanner({
   onScan,
@@ -26,11 +244,34 @@ export function BarcodeScanner({
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const detectingRef = useRef(false);
+  const sessionIdRef = useRef(0);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const locationPromiseRef = useRef<Promise<LocationData> | null>(null);
+  const locationValueRef = useRef<LocationData | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const isIOSRef = useRef(detectIsIOS());
+
   const [active, setActive] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
-  const initialMode = forceMode || (!appSettings.allowQrScan && appSettings.allowFaceScan ? "face" : "qr");
+
+  const initialMode =
+    forceMode || (!appSettings.allowQrScan && appSettings.allowFaceScan ? "face" : "qr");
   const [scanMode, setScanMode] = useState<"qr" | "face">(initialMode);
+
+  const [modelReady, setModelReady] = useState(faceModelsLoaded);
+  const [modelLoadingText, setModelLoadingText] = useState<string | null>(null);
+
+  const [faceStatus, setFaceStatus] = useState<"idle" | "matching" | "green" | "red">("idle");
+  const [faceStatusText, setFaceStatusText] = useState<string>("Mencari wajah...");
+  const [faceBox, setFaceBox] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
+  const [matchProgress, setMatchProgress] = useState<{ current: number; total: number } | null>(null);
+
+  const [gpsStatus, setGpsStatus] = useState<"idle" | "searching" | "ready" | "error">("idle");
+  const [uploadScanData, setUploadScanData] = useState<{ imageSrc: string } | null>(null);
 
   useEffect(() => {
     if (!forceMode) {
@@ -41,14 +282,127 @@ export function BarcodeScanner({
       }
     }
   }, [appSettings.allowQrScan, appSettings.allowFaceScan, forceMode, scanMode]);
-  const [faceStatus, setFaceStatus] = useState<"idle" | "red" | "green">("idle");
-  const [faceStatusText, setFaceStatusText] = useState<string>("Menganalisis...");
-  const [faceBox, setFaceBox] = useState<{ x: number, y: number, width: number, height: number } | null>(null);
-  const faceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const [currentLocation, setCurrentLocation] = useState<LocationData | null>(null);
-  const [locating, setLocating] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const [uploadScanData, setUploadScanData] = useState<{ imageSrc: string, val: string, photo: string, locData: LocationData | null } | null>(null);
+
+  // Preload face AI models silently when face scan mode is selected so opening camera is instant
+  useEffect(() => {
+    if (scanMode !== "face" || !appSettings.allowFaceScan || faceModelsLoaded) return;
+    let cancelled = false;
+    setModelLoadingText("Menyiapkan AI wajah...");
+    ensureFaceModelsLoaded((msg) => {
+      if (!cancelled) setModelLoadingText(msg);
+    })
+      .then(() => {
+        if (!cancelled) {
+          setModelReady(true);
+          setModelLoadingText(null);
+        }
+      })
+      .catch((err) => {
+        console.warn("[BarcodeScanner] Background model preload failed:", err);
+        if (!cancelled) setModelLoadingText(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [scanMode, appSettings.allowFaceScan]);
+
+  const stopCamera = useCallback(() => {
+    sessionIdRef.current += 1;
+    detectingRef.current = false;
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setActive(false);
+    setStarting(false);
+    setScanning(false);
+    setFaceStatus("idle");
+    setFaceStatusText("Mencari wajah...");
+    setFaceBox(null);
+    setMatchProgress(null);
+  }, []);
+
+  // Capture a compact JPEG proof photo (max 640px wide so iOS upload is fast)
+  const capturePhoto = useCallback((): string | undefined => {
+    const video = videoRef.current;
+    if (!video || video.videoWidth === 0 || video.videoHeight === 0) return undefined;
+    try {
+      const maxDim = 640;
+      let w = video.videoWidth;
+      let h = video.videoHeight;
+      if (w > maxDim || h > maxDim) {
+        if (w > h) {
+          h = Math.round((h / w) * maxDim);
+          w = maxDim;
+        } else {
+          w = Math.round((w / h) * maxDim);
+          h = maxDim;
+        }
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return undefined;
+
+      if (scanMode === "face") {
+        ctx.translate(w, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(video, 0, 0, w, h);
+      return canvas.toDataURL("image/jpeg", 0.65);
+    } catch {
+      return undefined;
+    }
+  }, [scanMode]);
+
+  const ensureOffscreenCanvas = (width: number, height: number) => {
+    if (!offscreenCanvasRef.current) {
+      offscreenCanvasRef.current = document.createElement("canvas");
+    }
+    const c = offscreenCanvasRef.current;
+    if (c.width !== width) c.width = width;
+    if (c.height !== height) c.height = height;
+    return c;
+  };
+
+  const resolveGpsForScan = useCallback(async (): Promise<LocationData | null> => {
+    if (locationValueRef.current) return locationValueRef.current;
+    if (locationPromiseRef.current) {
+      try {
+        const loc = await locationPromiseRef.current;
+        locationValueRef.current = loc;
+        setGpsStatus("ready");
+        return loc;
+      } catch (err: any) {
+        setGpsStatus("error");
+        setError(err?.message || "Gagal mendapatkan lokasi GPS. Pastikan akses lokasi diizinkan.");
+        return null;
+      }
+    }
+    setGpsStatus("searching");
+    try {
+      const loc = await acquireLocation(10000);
+      locationValueRef.current = loc;
+      setGpsStatus("ready");
+      return loc;
+    } catch (err: any) {
+      setGpsStatus("error");
+      setError(err?.message || "Gagal mendapatkan lokasi GPS. Pastikan akses lokasi diizinkan.");
+      return null;
+    }
+  }, []);
 
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -59,75 +413,50 @@ export function BarcodeScanner({
     reader.onload = async (e) => {
       const img = new Image();
       img.onload = async () => {
-        const canvas = document.createElement("canvas");
-        
-        // Resize to prevent jsQR from crashing on huge images
+        const maxDim = 900;
         let width = img.width;
         let height = img.height;
-        const maxDim = 1000;
         if (width > maxDim || height > maxDim) {
           if (width > height) {
-            height = (height / width) * maxDim;
+            height = Math.round((height / width) * maxDim);
             width = maxDim;
           } else {
-            width = (width / height) * maxDim;
+            width = Math.round((width / height) * maxDim);
             height = maxDim;
           }
         }
-        canvas.width = width;
-        canvas.height = height;
-        
+        const canvas = ensureOffscreenCanvas(width, height);
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
         if (!ctx) return;
         ctx.drawImage(img, 0, 0, width, height);
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const imageData = ctx.getImageData(0, 0, width, height);
         const code = jsQR(imageData.data, imageData.width, imageData.height, {
           inversionAttempts: "dontInvert",
         });
 
-        if (code) {
-          const val = code.data;
-          if (employees.find((emp) => emp.id === val)) {
-            if (targetEmployeeId && val !== targetEmployeeId) {
-              setError(`QR Code tidak cocok! Scan QR Code milik Anda sendiri (${targetEmployeeId}).`);
-            } else {
-              setError("");
-              setLocating(true);
-              let locData = currentLocation;
-              
-              if (!locData) {
-                try {
-                  const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
-                    navigator.geolocation.getCurrentPosition(resolve, reject, {
-                      enableHighAccuracy: true,
-                      timeout: 10000,
-                      maximumAge: 0
-                    });
-                  });
-                  locData = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-                  setCurrentLocation(locData);
-                } catch (geoErr) {
-                  setError("Gagal mendapatkan lokasi GPS. Pastikan akses lokasi diizinkan.");
-                  setLocating(false);
-                  return;
-                }
-              }
-              
-              setLocating(false);
-              const photo = e.target?.result as string;
-              
-              setUploadScanData({ imageSrc: photo, val, photo, locData });
-              setTimeout(() => {
-                setUploadScanData(null);
-                onScan(val, photo, locData);
-              }, 3000);
-            }
-          } else {
-            setError("QR Code tidak valid atau karyawan tidak ditemukan.");
-          }
-        } else {
+        if (!code) {
           setError("Gagal membaca QR Code dari gambar. Pastikan gambar jelas dan tidak blur.");
+          return;
         }
+        const val = code.data;
+        if (!employees.find((emp) => emp.id === val)) {
+          setError("QR Code tidak valid atau karyawan tidak ditemukan.");
+          return;
+        }
+        if (targetEmployeeId && val !== targetEmployeeId) {
+          setError(`QR Code tidak cocok! Scan QR Code milik Anda sendiri (${targetEmployeeId}).`);
+          return;
+        }
+
+        const locData = await resolveGpsForScan();
+        if (!locData) return;
+
+        const photo = e.target?.result as string;
+        setUploadScanData({ imageSrc: photo });
+        setTimeout(() => {
+          setUploadScanData(null);
+          onScan(val, photo, locData);
+        }, 1200);
       };
       img.src = e.target?.result as string;
     };
@@ -135,146 +464,147 @@ export function BarcodeScanner({
     if (fileInputRef.current) fileInputRef.current.value = "";
   };
 
-  const capturePhoto = useCallback((): string | undefined => {
-    if (!videoRef.current) return undefined;
-    try {
-      const canvas = document.createElement("canvas");
-      canvas.width = videoRef.current.videoWidth;
-      canvas.height = videoRef.current.videoHeight;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return undefined;
-      
-      if (scanMode === "face") {
-        ctx.translate(canvas.width, 0);
-        ctx.scale(-1, 1);
-      }
-      ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
-      return canvas.toDataURL("image/jpeg", 0.5);
-    } catch (e) {
-      return undefined;
-    }
-  }, [scanMode]);
-
-  const stopCamera = useCallback(() => {
-    detectingRef.current = false;
-    if (faceTimeoutRef.current) clearTimeout(faceTimeoutRef.current);
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-    if (videoRef.current) videoRef.current.srcObject = null;
-    setActive(false);
-    setScanning(false);
-    setFaceStatus("idle");
-    setFaceStatusText("Menganalisis...");
-    setFaceBox(null);
-  }, []);
-
   const startCamera = useCallback(async () => {
+    const mySession = ++sessionIdRef.current;
+    const isIOS = isIOSRef.current;
     setError(null);
-    setLocating(true);
+    setStarting(true);
+    setFaceBox(null);
+    setMatchProgress(null);
+    setFaceStatus("idle");
+    setFaceStatusText("Mencari wajah...");
+
+    // 1. Start GPS in PARALLEL (NEVER block camera opening on iOS!)
+    setGpsStatus("searching");
+    locationValueRef.current = null;
+    const locPromise = acquireLocation(12000);
+    locationPromiseRef.current = locPromise;
+    locPromise
+      .then((loc) => {
+        if (sessionIdRef.current === mySession) {
+          locationValueRef.current = loc;
+          setGpsStatus("ready");
+        }
+      })
+      .catch(() => {
+        if (sessionIdRef.current === mySession) {
+          setGpsStatus("error");
+        }
+      });
+
+    // 2. Open camera IMMEDIATELY inside user gesture handler (critical for iOS Safari)
+    let stream: MediaStream;
     try {
-      // Wajibkan GPS dengan akurasi tinggi
-      let pos: GeolocationPosition;
-      try {
-        pos = await new Promise<GeolocationPosition>((resolve, reject) => {
-          if (!navigator.geolocation) {
-            reject(new Error("Browser tidak mendukung GPS."));
-            return;
-          }
-
-          let bestPos: GeolocationPosition | null = null;
-          let watchId: number;
-
-          const timeoutId = setTimeout(() => {
-            if (watchId !== undefined) navigator.geolocation.clearWatch(watchId);
-            if (bestPos) {
-              resolve(bestPos);
-            } else {
-              reject(new Error("Waktu tunggu GPS habis."));
+      const idealConstraints: MediaStreamConstraints =
+        scanMode === "face"
+          ? {
+              audio: false,
+              video: {
+                facingMode: { ideal: "user" },
+                width: { ideal: isIOS ? 480 : 640, max: 720 },
+                height: { ideal: isIOS ? 640 : 480, max: 960 },
+                frameRate: { ideal: 24, max: 30 },
+              },
             }
-          }, 10000); // Tunggu maksimal 10 detik agar tidak terlalu lama
+          : {
+              audio: false,
+              video: {
+                facingMode: { ideal: "environment" },
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+              },
+            };
 
-          watchId = navigator.geolocation.watchPosition(
-            (position) => {
-              if (!bestPos || position.coords.accuracy < bestPos.coords.accuracy) {
-                bestPos = position;
-              }
-              // Jika akurasi cukup baik (<= 100 meter), langsung gunakan agar cepat
-              if (position.coords.accuracy <= 100) {
-                clearTimeout(timeoutId);
-                navigator.geolocation.clearWatch(watchId);
-                resolve(position);
-              }
-            },
-            (error) => {
-              if (!bestPos) {
-                clearTimeout(timeoutId);
-                if (watchId !== undefined) navigator.geolocation.clearWatch(watchId);
-                reject(error);
-              }
-            },
-            {
-              enableHighAccuracy: true,
-              timeout: 10000,
-              maximumAge: 0
-            }
-          );
-        });
-      } catch (geoErr: any) {
-        throw new Error("Gagal mendapatkan lokasi GPS akurat. Pastikan akses lokasi diizinkan dan Anda berada di area terbuka.");
-      }
-      
-      const locData: LocationData = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-      setCurrentLocation(locData);
-
-      let stream: MediaStream;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: scanMode === "qr" ? "environment" : "user" },
-        });
-      } catch (fallbackErr) {
-        stream = await navigator.mediaDevices.getUserMedia({ video: true });
+        stream = await navigator.mediaDevices.getUserMedia(idealConstraints);
+      } catch {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: { facingMode: scanMode === "qr" ? "environment" : "user" },
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: true });
+        }
       }
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
+    } catch (camErr: any) {
+      if (sessionIdRef.current !== mySession) return;
+      setStarting(false);
+      if (camErr?.name === "NotAllowedError") {
+        setError("Akses kamera ditolak. Izinkan kamera di pengaturan browser/HP Anda.");
+      } else if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setError("Kamera diblokir browser. Pastikan URL diawali 'https://'.");
+      } else {
+        setError(camErr?.message || "Gagal membuka kamera perangkat.");
       }
-      setActive(true);
-      detectingRef.current = true;
-      setScanning(true);
+      return;
+    }
 
-      if (scanMode === "qr") {
-        const loop = () => {
-          if (!detectingRef.current || !videoRef.current) return;
-          try {
-            const video = videoRef.current;
-            if (video.readyState === video.HAVE_ENOUGH_DATA) {
-              const cropSize = Math.min(video.videoWidth, video.videoHeight) * 0.6;
-              const cropX = (video.videoWidth - cropSize) / 2;
-              const cropY = (video.videoHeight - cropSize) / 2;
-              
-              const canvas = document.createElement("canvas");
-              canvas.width = cropSize;
-              canvas.height = cropSize;
-              const ctx = canvas.getContext("2d", { willReadFrequently: true });
-              if (ctx) {
-                // Hanya menggambar bagian tengah video ke canvas
-                ctx.drawImage(video, cropX, cropY, cropSize, cropSize, 0, 0, cropSize, cropSize);
-                const imageData = ctx.getImageData(0, 0, cropSize, cropSize);
-                const code = jsQR(imageData.data, imageData.width, imageData.height, {
-                  inversionAttempts: "dontInvert",
-                });
-                
-                if (code) {
-                  const val = code.data;
-                  if (employees.find((e) => e.id === val)) {
-                    if (targetEmployeeId && val !== targetEmployeeId) {
-                      setError(`QR Code tidak cocok! Scan QR Code milik Anda sendiri (${targetEmployeeId}).`);
+    // If user closed scanner while permission dialog was open, immediately release camera
+    if (sessionIdRef.current !== mySession) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+
+    streamRef.current = stream;
+    const video = videoRef.current;
+    if (video) {
+      video.setAttribute("playsinline", "true");
+      video.setAttribute("webkit-playsinline", "true");
+      video.muted = true;
+      video.srcObject = stream;
+      try {
+        await video.play();
+      } catch {
+        // iOS may retry play automatically once metadata arrives
+      }
+      await waitForVideoReady(video, 4000);
+    }
+
+    if (sessionIdRef.current !== mySession) return;
+
+    setActive(true);
+    setStarting(false);
+    detectingRef.current = true;
+    setScanning(true);
+
+    // ─── MODE 1: QR CODE SCANNER ──────────────────────────────────────────────
+    if (scanMode === "qr") {
+      const qrLoop = async () => {
+        if (!detectingRef.current || sessionIdRef.current !== mySession || !videoRef.current) return;
+        try {
+          const v = videoRef.current;
+          if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+            const cropSize = Math.min(v.videoWidth, v.videoHeight) * 0.65;
+            const cropX = (v.videoWidth - cropSize) / 2;
+            const cropY = (v.videoHeight - cropSize) / 2;
+            const targetSize = Math.min(420, Math.round(cropSize));
+
+            const canvas = ensureOffscreenCanvas(targetSize, targetSize);
+            const ctx = canvas.getContext("2d", { willReadFrequently: true });
+            if (ctx) {
+              ctx.drawImage(v, cropX, cropY, cropSize, cropSize, 0, 0, targetSize, targetSize);
+              const imageData = ctx.getImageData(0, 0, targetSize, targetSize);
+              const code = jsQR(imageData.data, imageData.width, imageData.height, {
+                inversionAttempts: "dontInvert",
+              });
+
+              if (code) {
+                const val = code.data;
+                if (employees.find((e) => e.id === val)) {
+                  if (targetEmployeeId && val !== targetEmployeeId) {
+                    setError(`QR Code tidak cocok! Scan QR Code milik Anda sendiri (${targetEmployeeId}).`);
+                  } else {
+                    detectingRef.current = false;
+                    setScanning(false);
+                    setError(null);
+                    const photo = capturePhoto();
+                    const locData = await resolveGpsForScan();
+                    if (sessionIdRef.current !== mySession) return;
+                    if (!locData) {
+                      detectingRef.current = true;
+                      setScanning(true);
                     } else {
-                      setError("");
-                      const photo = capturePhoto();
                       stopCamera();
                       onScan(val, photo, locData);
                       return;
@@ -283,233 +613,424 @@ export function BarcodeScanner({
                 }
               }
             }
-          } catch {}
-          if (detectingRef.current) requestAnimationFrame(loop);
-        };
-        requestAnimationFrame(loop);
-      } else {
-        try {
-          const weightsUrl = 'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@master/weights';
-          await Promise.all([
-            faceapi.nets.tinyFaceDetector.loadFromUri(weightsUrl),
-            faceapi.nets.faceLandmark68TinyNet.loadFromUri(weightsUrl),
-            faceapi.nets.faceRecognitionNet.loadFromUri(weightsUrl)
-          ]);
-        } catch (err) {
-          console.error("Failed to load face recognition models:", err);
-          setError("Gagal memuat model biometrik wajah. Pastikan koneksi internet stabil.");
+          }
+        } catch {
+          // continue loop
+        }
+        if (detectingRef.current && sessionIdRef.current === mySession) {
+          timerRef.current = setTimeout(qrLoop, 80);
+        }
+      };
+      qrLoop();
+      return;
+    }
+
+    // ─── MODE 2: FACE SCAN (OPTIMIZED FOR iOS SAFARI & ANDROID) ──────────────
+    try {
+      if (!faceModelsLoaded) {
+        setModelLoadingText("Memuat modul AI wajah...");
+        await ensureFaceModelsLoaded((msg) => {
+          if (sessionIdRef.current === mySession) setModelLoadingText(msg);
+        });
+      }
+      if (sessionIdRef.current !== mySession) return;
+      setModelReady(true);
+      setModelLoadingText(null);
+    } catch (err) {
+      console.error("Failed to load face recognition models:", err);
+      if (sessionIdRef.current === mySession) {
+        setModelLoadingText(null);
+        setError("Gagal memuat model biometrik wajah. Pastikan koneksi internet stabil lalu coba lagi.");
+      }
+      return;
+    }
+
+    const targetEmp = employees.find((e) => e.id === targetEmployeeId);
+    const hasRegisteredFace = !!(targetEmp?.faceDescriptor && targetEmp.faceDescriptor.length > 0);
+    // Pre-build Float32Array descriptors once outside the hot loop!
+    const savedTargetDescriptor =
+      hasRegisteredFace && targetEmp?.faceDescriptor
+        ? new Float32Array(targetEmp.faceDescriptor)
+        : null;
+    const otherEmpDescriptors = employees
+      .filter((emp) => emp.id !== targetEmployeeId && emp.faceDescriptor && emp.faceDescriptor.length > 0)
+      .map((emp) => ({
+        name: emp.name,
+        descriptor: new Float32Array(emp.faceDescriptor!),
+      }));
+
+    const REQUIRED_MATCH_FRAMES = 2; // Fast & reliable on iOS (down from 4)
+    const REQUIRED_ENROLL_FRAMES = 3; // Fast enrollment (down from 5)
+    const STRICT_THRESHOLD = 0.55;
+    const DET_MAX_DIM = isIOS ? 256 : 320;
+    const detectorOpts = new faceapi.TinyFaceDetectorOptions({
+      inputSize: isIOS ? 160 : 224,
+      scoreThreshold: 0.45,
+    });
+
+    let consistentFrames = 0;
+    let isScanned = false;
+    let frameSkipCount = 0;
+
+    const faceLoop = async () => {
+      if (!detectingRef.current || sessionIdRef.current !== mySession || isScanned) return;
+      const v = videoRef.current;
+      if (!v || v.readyState < 2 || v.videoWidth === 0 || v.videoHeight === 0) {
+        timerRef.current = setTimeout(faceLoop, 120);
+        return;
+      }
+
+      let nextDelay = isIOS ? 90 : 40;
+
+      try {
+        // Draw downscaled video frame into reusable tiny canvas (huge speedup on iOS!)
+        const srcW = v.videoWidth;
+        const srcH = v.videoHeight;
+        const ratio = Math.min(DET_MAX_DIM / srcW, DET_MAX_DIM / srcH, 1);
+        const detW = Math.max(160, Math.round(srcW * ratio));
+        const detH = Math.max(120, Math.round(srcH * ratio));
+
+        const detCanvas = ensureOffscreenCanvas(detW, detH);
+        const ctx = detCanvas.getContext("2d");
+        if (!ctx) {
+          timerRef.current = setTimeout(faceLoop, 120);
           return;
         }
+        ctx.drawImage(v, 0, 0, detW, detH);
 
-        let consistentFrames = 0;
-        let isScanned = false;
-        const targetEmp = employees.find((e) => e.id === targetEmployeeId);
-        const hasRegisteredFace = !!(targetEmp?.faceDescriptor && targetEmp.faceDescriptor.length > 0);
-        
-        const loop = async () => {
-          if (!detectingRef.current || !videoRef.current || isScanned) return;
-          try {
-            // Deteksi Wajah + Landmark 68 Titik Presisi + Extraction Descriptor 128 Vektor
+        // Stage 1: Lightweight face presence check first (no heavy ResNet on empty frames!)
+        const quickDet = await faceapi.detectSingleFace(detCanvas, detectorOpts);
+        if (!detectingRef.current || sessionIdRef.current !== mySession || isScanned) return;
+
+        if (!quickDet) {
+          consistentFrames = 0;
+          setFaceBox(null);
+          setMatchProgress(null);
+          setFaceStatus("idle");
+          setFaceStatusText("Mencari wajah...");
+          nextDelay = isIOS ? 110 : 60;
+        } else {
+          const displayW = v.clientWidth;
+          const displayH = v.clientHeight;
+          const mappedBox = mapBoxToObjectCover(quickDet.box, detW, detH, displayW, displayH, true);
+          setFaceBox(mappedBox);
+
+          // Ensure face is large enough in frame for accurate matching
+          const faceSizeRatio = quickDet.box.width / detW;
+          if (faceSizeRatio < 0.16) {
+            consistentFrames = 0;
+            setMatchProgress(null);
+            setFaceStatus("idle");
+            setFaceStatusText("Dekatkan wajah ke kamera");
+            nextDelay = isIOS ? 100 : 60;
+          } else if (!targetEmployeeId || !targetEmp) {
+            setError("Wajib pilih nama karyawan terlebih dahulu sebelum Face Scan!");
+            setFaceStatus("red");
+            setFaceStatusText("Pilih karyawan terlebih dahulu");
+            nextDelay = 250;
+          } else {
+            // Stage 2: Extract landmarks + 128-d descriptor only when a clear face is present
+            setFaceStatus((prev) => (prev === "green" ? "green" : "matching"));
+            setFaceStatusText((prev) =>
+              prev.startsWith("Wajah Cocok") || prev.startsWith("Registrasi")
+                ? prev
+                : "Memverifikasi wajah..."
+            );
+
+            // Brief yield on iOS so UI paints the box before heavy descriptor inference
+            if (isIOS && frameSkipCount === 0) {
+              frameSkipCount = 1;
+              timerRef.current = setTimeout(faceLoop, 16);
+              return;
+            }
+            frameSkipCount = 0;
+
             const fullDetection = await faceapi
-              .detectSingleFace(
-                videoRef.current,
-                new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.5 })
-              )
-              .withFaceLandmarks(true) // Gunakan tiny landmark agar jauh lebih ringan di HP
+              .detectSingleFace(detCanvas, detectorOpts)
+              .withFaceLandmarks(true)
               .withFaceDescriptor();
-            
-            if (fullDetection && videoRef.current.videoWidth > 0) {
-              const displaySize = { width: videoRef.current.clientWidth, height: videoRef.current.clientHeight };
-              const resized = faceapi.resizeResults(fullDetection.detection, displaySize);
-              
-              const mirroredX = displaySize.width - resized.box.x - resized.box.width;
-              setFaceBox({ x: mirroredX, y: resized.box.y, width: resized.box.width, height: resized.box.height });
 
-              if (!targetEmployeeId) {
-                setError("Wajib pilih nama karyawan terlebih dahulu sebelum Face Scan!");
-                setFaceStatus("red");
-                setFaceStatusText("Pilih Karyawan!");
-                return;
-              }
+            if (!detectingRef.current || sessionIdRef.current !== mySession || isScanned) return;
 
-              const currentDescriptor = Array.from(fullDetection.descriptor);
-              const STRICT_THRESHOLD = 0.55; // Threshold dinaikkan agar tidak terlalu kaku saat kondisi cahaya berbeda
-
-              // ─── CROSS-CHECK ANTI-SPOOFING: Cek apakah wajah ini milik karyawan LAIN ───
+            if (!fullDetection) {
+              nextDelay = isIOS ? 90 : 50;
+            } else {
+              // Cross-check against other employees (anti-titip absen)
               let closestOtherEmp: { name: string; distance: number } | null = null;
-              for (const emp of employees) {
-                if (emp.id !== targetEmployeeId && emp.faceDescriptor && emp.faceDescriptor.length > 0) {
-                  const otherDescriptor = new Float32Array(emp.faceDescriptor);
-                  const dist = faceapi.euclideanDistance(fullDetection.descriptor, otherDescriptor);
-                  if (!closestOtherEmp || dist < closestOtherEmp.distance) {
-                    closestOtherEmp = { name: emp.name, distance: dist };
-                  }
+              for (let i = 0; i < otherEmpDescriptors.length; i++) {
+                const other = otherEmpDescriptors[i];
+                const dist = faceapi.euclideanDistance(fullDetection.descriptor, other.descriptor);
+                if (!closestOtherEmp || dist < closestOtherEmp.distance) {
+                  closestOtherEmp = { name: other.name, distance: dist };
                 }
               }
 
-              // ─── SKENARIO 1: PEMERIKSAAN KECOCOKAN WAJAH 1-TO-1 ───
-              if (hasRegisteredFace && targetEmp?.faceDescriptor) {
-                const savedDescriptor = new Float32Array(targetEmp.faceDescriptor);
-                const targetDistance = faceapi.euclideanDistance(fullDetection.descriptor, savedDescriptor);
+              if (savedTargetDescriptor) {
+                const targetDistance = faceapi.euclideanDistance(
+                  fullDetection.descriptor,
+                  savedTargetDescriptor
+                );
 
-                // Proteksi Titip Absen: Jika wajah terbukti milik karyawan lain (lebih cocok ke karyawan lain)
-                if (closestOtherEmp && closestOtherEmp.distance <= STRICT_THRESHOLD && closestOtherEmp.distance < targetDistance) {
+                if (
+                  closestOtherEmp &&
+                  closestOtherEmp.distance <= STRICT_THRESHOLD &&
+                  closestOtherEmp.distance < targetDistance
+                ) {
                   consistentFrames = 0;
+                  setMatchProgress(null);
                   setFaceStatus("red");
-                  setFaceStatusText(`⚠️ TERDETEKSI SEBAGAI WAJAH ${closestOtherEmp.name.toUpperCase()}!`);
-                  setError(`Wajah ini terdeteksi sebagai ${closestOtherEmp.name}, bukan ${targetEmp.name}. Titip absen ditolak!`);
+                  setFaceStatusText(`Terdeteksi: ${closestOtherEmp.name}`);
+                  setError(
+                    `Wajah ini terdeteksi sebagai ${closestOtherEmp.name}, bukan ${targetEmp.name}. Titip absen ditolak!`
+                  );
+                  nextDelay = 250;
                 } else if (targetDistance <= STRICT_THRESHOLD) {
-                  // Cocok dengan target employee!
                   setError(null);
-                  consistentFrames++;
+                  consistentFrames += 1;
                   setFaceStatus("green");
-                  setFaceStatusText(`Wajah Cocok: ${targetEmp.name}`);
+                  setMatchProgress({ current: consistentFrames, total: REQUIRED_MATCH_FRAMES });
+                  setFaceStatusText(`Wajah Cocok (${consistentFrames}/${REQUIRED_MATCH_FRAMES})`);
 
-                  if (consistentFrames >= 4) {
+                  if (consistentFrames >= REQUIRED_MATCH_FRAMES) {
                     isScanned = true;
                     detectingRef.current = false;
-                    setScanning(false);
-                    const resultId = targetEmployeeId;
                     const photo = capturePhoto();
-                    setTimeout(() => {
-                      stopCamera();
-                      onScan(resultId, photo, locData);
-                    }, 500);
+                    setFaceStatusText("Mengunci lokasi GPS...");
+                    const locData = await resolveGpsForScan();
+                    if (sessionIdRef.current !== mySession) return;
+                    if (!locData) {
+                      // Keep camera open so user can retry once GPS is enabled
+                      isScanned = false;
+                      consistentFrames = 0;
+                      setMatchProgress(null);
+                      detectingRef.current = true;
+                    } else {
+                      setFaceStatusText(`Terverifikasi: ${targetEmp.name}`);
+                      setScanning(false);
+                      setTimeout(() => {
+                        stopCamera();
+                        onScan(targetEmployeeId, photo, locData);
+                      }, 280);
+                      return;
+                    }
                   }
                 } else {
-                  // Mismatch! Wajah tidak cocok dengan target employee
                   consistentFrames = 0;
+                  setMatchProgress(null);
                   setFaceStatus("red");
-                  setFaceStatusText(`⚠️ BUKAN WAJAH ${targetEmp.name.toUpperCase()}!`);
-                  setError(`Wajah tidak cocok dengan profil terdaftar ${targetEmp.name} (Kemiripan: ${Math.max(0, Math.round((1 - targetDistance) * 100))}%). Titip absen ditolak.`);
+                  const similarity = Math.max(0, Math.round((1 - targetDistance) * 100));
+                  setFaceStatusText(`Tidak cocok (${similarity}%)`);
+                  setError(
+                    `Wajah tidak cocok dengan profil ${targetEmp.name} (Kemiripan: ${similarity}%). Pastikan pencahayaan cukup.`
+                  );
+                  nextDelay = 180;
                 }
               } else {
-                // ─── SKENARIO 2: REGISTRASI WAJAH PERTAMA KALI (AUTO-ENROLLMENT) ───
-                // Cek terlebih dahulu apakah wajah ini sudah terdaftar atas nama karyawan lain
+                // First-time auto-enrollment
                 if (closestOtherEmp && closestOtherEmp.distance <= STRICT_THRESHOLD) {
                   consistentFrames = 0;
+                  setMatchProgress(null);
                   setFaceStatus("red");
-                  setFaceStatusText(`⚠️ TERDAFTAR ATAS NAMA ${closestOtherEmp.name.toUpperCase()}!`);
-                  setError(`Wajah ini sudah terdaftar atas nama ${closestOtherEmp.name}. Dilarang menggunakan wajah ini untuk profil ${targetEmp?.name}!`);
+                  setFaceStatusText(`Terdaftar: ${closestOtherEmp.name}`);
+                  setError(
+                    `Wajah ini sudah terdaftar atas nama ${closestOtherEmp.name}. Tidak dapat didaftarkan untuk ${targetEmp.name}!`
+                  );
+                  nextDelay = 250;
                 } else {
                   setError(null);
-                  consistentFrames++;
+                  consistentFrames += 1;
                   setFaceStatus("green");
-                  setFaceStatusText(`Registrasi Wajah Pertama: ${targetEmp?.name}`);
+                  setMatchProgress({ current: consistentFrames, total: REQUIRED_ENROLL_FRAMES });
+                  setFaceStatusText(`Merekam wajah (${consistentFrames}/${REQUIRED_ENROLL_FRAMES})`);
 
-                  if (consistentFrames >= 5) {
+                  if (consistentFrames >= REQUIRED_ENROLL_FRAMES) {
                     isScanned = true;
                     detectingRef.current = false;
-                    setScanning(false);
-                    setFaceStatusText(`Menyimpan Biometrik: ${targetEmp?.name}...`);
+                    setFaceStatusText("Mengunci lokasi GPS...");
                     const photo = capturePhoto();
-                    
-                    if (onRegisterFace && targetEmployeeId) {
-                      try {
-                        await onRegisterFace(targetEmployeeId, currentDescriptor, photo);
-                      } catch (regErr) {
-                        console.error("Face registration error:", regErr);
+                    const descriptorArr = Array.from(fullDetection.descriptor);
+                    const locData = await resolveGpsForScan();
+                    if (sessionIdRef.current !== mySession) return;
+                    if (!locData) {
+                      isScanned = false;
+                      consistentFrames = 0;
+                      setMatchProgress(null);
+                      detectingRef.current = true;
+                    } else {
+                      setScanning(false);
+                      setFaceStatusText("Menyimpan biometrik...");
+                      if (onRegisterFace) {
+                        try {
+                          await onRegisterFace(targetEmployeeId, descriptorArr, photo);
+                        } catch (regErr) {
+                          console.error("Face registration error:", regErr);
+                        }
                       }
+                      stopCamera();
+                      onScan(targetEmployeeId, photo, locData);
+                      return;
                     }
-                    
-                    stopCamera();
-                    onScan(targetEmployeeId, photo, locData);
                   }
                 }
               }
-            } else {
-              consistentFrames = 0;
-              setFaceBox(null);
-              setFaceStatus("idle");
-              setFaceStatusText("Menganalisis...");
             }
-          } catch (e) {
-            console.error("Face detection loop error:", e);
           }
-          if (detectingRef.current && !isScanned) requestAnimationFrame(loop);
-        };
-        loop();
+        }
+      } catch (loopErr) {
+        console.warn("Face detection loop warning:", loopErr);
+        nextDelay = 180;
       }
-    } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : String(e);
-      if (e instanceof Error && e.name === "NotAllowedError") {
-        setError("Akses kamera ditolak. Izinkan kamera di pengaturan browser.");
-      } else if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setError("Kamera diblokir oleh browser. Pastikan URL diawali dengan 'https://' bukan 'http://'.");
-      } else {
-        setError(`${msg}`);
+
+      if (detectingRef.current && sessionIdRef.current === mySession && !isScanned) {
+        timerRef.current = setTimeout(faceLoop, nextDelay);
       }
-    } finally {
-      setLocating(false);
-    }
-  }, [onScan, onRegisterFace, scanMode, capturePhoto, employees, targetEmployeeId, stopCamera]);
+    };
+
+    faceLoop();
+  }, [
+    scanMode,
+    employees,
+    targetEmployeeId,
+    capturePhoto,
+    resolveGpsForScan,
+    stopCamera,
+    onScan,
+    onRegisterFace,
+  ]);
 
   useEffect(() => () => stopCamera(), [stopCamera]);
 
   useEffect(() => {
-    if (active) {
+    if (active || starting) {
       stopCamera();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scanMode]);
 
+  // ─── Disabled / Maintenance states ────────────────────────────────────────
   if (forceMode === "face" && !appSettings.allowFaceScan) {
     return (
-      <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-center shadow-sm my-2">
-        <AlertTriangle className="w-5 h-5 text-amber-600 mx-auto mb-1" />
-        <p className="text-xs font-bold text-amber-900">Scan Wajah Sedang Dinonaktifkan Admin</p>
-        <p className="text-[11px] text-amber-700 mt-0.5">Fitur scan wajah sedang dimatikan sementara oleh Admin.</p>
+      <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 text-center">
+        <AlertTriangle className="w-6 h-6 text-amber-600 mx-auto mb-2" />
+        <p className="text-sm font-bold text-amber-900">Scan Wajah Sedang Dinonaktifkan</p>
+        <p className="text-xs text-amber-700 mt-1">Fitur scan wajah sedang dimatikan sementara oleh Admin.</p>
       </div>
     );
   }
 
   if (forceMode === "qr" && !appSettings.allowQrScan) {
     return (
-      <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-center shadow-sm my-2">
-        <AlertTriangle className="w-5 h-5 text-amber-600 mx-auto mb-1" />
-        <p className="text-xs font-bold text-amber-900">Scan QR Code Sedang Dinonaktifkan Admin</p>
-        <p className="text-[11px] text-amber-700 mt-0.5">Fitur scan QR Code sedang dimatikan sementara oleh Admin.</p>
+      <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 text-center">
+        <AlertTriangle className="w-6 h-6 text-amber-600 mx-auto mb-2" />
+        <p className="text-sm font-bold text-amber-900">Scan QR Code Sedang Dinonaktifkan</p>
+        <p className="text-xs text-amber-700 mt-1">Fitur scan QR Code sedang dimatikan sementara oleh Admin.</p>
       </div>
     );
   }
 
   if (!appSettings.allowQrScan && !appSettings.allowFaceScan) {
     return (
-      <div className="bg-amber-50 border border-amber-200 rounded-2xl p-6 text-center shadow-sm my-2">
-        <div className="w-12 h-12 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center mx-auto mb-3 font-bold">
+      <div className="bg-amber-50 border border-amber-200 rounded-2xl p-6 text-center">
+        <div className="w-12 h-12 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center mx-auto mb-3">
           <AlertTriangle className="w-6 h-6" />
         </div>
         <h4 className="font-bold text-amber-900 text-sm">Metode Absen Sedang Pemeliharaan</h4>
         <p className="text-xs text-amber-700 mt-1 leading-relaxed">
-          Fitur Absen QR Code & Scan Wajah sedang dinonaktifkan oleh Admin kantor untuk pemeliharaan sistem.
+          Fitur Absen QR Code &amp; Scan Wajah sedang dinonaktifkan sementara oleh Admin.
         </p>
       </div>
     );
   }
 
+  const boxColorClasses =
+    faceStatus === "green"
+      ? "border-emerald-400"
+      : faceStatus === "red"
+      ? "border-rose-500"
+      : faceStatus === "matching"
+      ? "border-sky-400"
+      : "border-teal-400";
+
+  const statusPillClasses =
+    faceStatus === "green"
+      ? "bg-emerald-600 text-white shadow-emerald-600/40"
+      : faceStatus === "red"
+      ? "bg-rose-600 text-white shadow-rose-600/40"
+      : faceStatus === "matching"
+      ? "bg-slate-900/85 text-sky-300 border border-sky-400/40"
+      : "bg-slate-900/85 text-teal-300 border border-teal-400/40";
+
   return (
     <div className="bg-card rounded-2xl border border-border shadow-sm overflow-hidden">
-      <div className="px-6 py-4 border-b border-border flex flex-col md:flex-row md:items-center gap-4 justify-between">
-        <div className="flex items-center gap-3">
-          <Scan className="w-5 h-5 text-primary" />
-          <span className="font-semibold text-foreground">{title || "Scanner Absensi"}</span>
-          {scanning && (
-            <span className="ml-2 flex items-center gap-1.5 text-xs font-semibold text-emerald-600">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" /> Scanning…
-            </span>
-          )}
+      {/* Header */}
+      <div className="px-4 sm:px-5 py-3.5 border-b border-border flex flex-col sm:flex-row sm:items-center gap-3 justify-between">
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+            {scanMode === "face" ? (
+              <ScanFace className="w-4 h-4" />
+            ) : (
+              <Scan className="w-4 h-4" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <p className="font-bold text-sm text-foreground leading-tight">
+              {title || (scanMode === "face" ? "Scan Wajah Biometrik" : "Scan QR Code")}
+            </p>
+            <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+              {scanning && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  Aktif
+                </span>
+              )}
+              {scanMode === "face" && (
+                <span
+                  className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+                    modelReady ? "text-teal-600" : "text-slate-500"
+                  }`}
+                >
+                  {modelReady ? (
+                    <>
+                      <Sparkles className="w-3 h-3" /> AI Siap
+                    </>
+                  ) : modelLoadingText ? (
+                    <>
+                      <Loader2 className="w-3 h-3 animate-spin" /> {modelLoadingText}
+                    </>
+                  ) : (
+                    "AI Mode Cepat"
+                  )}
+                </span>
+              )}
+              {gpsStatus !== "idle" && (
+                <span
+                  className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+                    gpsStatus === "ready"
+                      ? "text-emerald-600"
+                      : gpsStatus === "error"
+                      ? "text-rose-600"
+                      : "text-amber-600"
+                  }`}
+                >
+                  <MapPin className="w-3 h-3" />
+                  {gpsStatus === "ready"
+                    ? "GPS Siap"
+                    : gpsStatus === "error"
+                    ? "GPS Gagal"
+                    : "Mencari GPS…"}
+                </span>
+              )}
+            </div>
+          </div>
         </div>
-        
+
         {!forceMode && (
-          <div className="flex bg-muted p-1 rounded-xl">
+          <div className="flex bg-muted p-1 rounded-xl shrink-0">
             <button
               type="button"
               disabled={!appSettings.allowQrScan}
-              onClick={() => {
-                if (!appSettings.allowQrScan) return;
-                setScanMode("qr");
-              }}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              onClick={() => appSettings.allowQrScan && setScanMode("qr")}
+              className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                 scanMode === "qr"
                   ? "bg-card text-primary shadow-sm"
                   : !appSettings.allowQrScan
@@ -517,16 +1038,13 @@ export function BarcodeScanner({
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <QrCode className="w-4 h-4" /> QR Code {!appSettings.allowQrScan && "(Nonaktif)"}
+              <QrCode className="w-3.5 h-3.5" /> QR Code
             </button>
             <button
               type="button"
               disabled={!appSettings.allowFaceScan}
-              onClick={() => {
-                if (!appSettings.allowFaceScan) return;
-                setScanMode("face");
-              }}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+              onClick={() => appSettings.allowFaceScan && setScanMode("face")}
+              className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                 scanMode === "face"
                   ? "bg-card text-primary shadow-sm"
                   : !appSettings.allowFaceScan
@@ -534,126 +1052,161 @@ export function BarcodeScanner({
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
-              <ScanFace className="w-4 h-4" /> Face Scan {!appSettings.allowFaceScan && "(Nonaktif)"}
+              <ScanFace className="w-3.5 h-3.5" /> Wajah
             </button>
           </div>
         )}
       </div>
 
-      <div className="p-6 flex flex-col gap-4">
-        {/* Video */}
-        <div className="relative aspect-[3/4] md:aspect-video bg-black rounded-xl overflow-hidden">
+      {/* Camera Viewport & Controls */}
+      <div className="p-4 sm:p-5 flex flex-col gap-3.5">
+        <div className="relative aspect-[3/4] sm:aspect-[4/3] max-h-[58vh] w-full bg-slate-900 rounded-2xl overflow-hidden shadow-inner">
           <video
             ref={videoRef}
             autoPlay
             playsInline
             muted
-            className={`w-full h-full object-cover ${active ? "opacity-100" : "opacity-0"} ${scanMode === "face" ? "-scale-x-100" : ""}`}
+            className={`w-full h-full object-cover transition-opacity duration-300 ${
+              active ? "opacity-100" : "opacity-0"
+            } ${scanMode === "face" ? "-scale-x-100" : ""}`}
           />
-          {!active && (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-muted-foreground">
-              <CameraOff className="w-12 h-12" />
-              <span className="text-sm font-medium">Kamera tidak aktif</span>
+
+          {/* Idle placeholder */}
+          {!active && !starting && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center bg-gradient-to-b from-slate-800 to-slate-900">
+              <div className="w-16 h-16 rounded-2xl bg-white/10 backdrop-blur-sm flex items-center justify-center border border-white/15">
+                {scanMode === "face" ? (
+                  <ScanFace className="w-8 h-8 text-teal-300" />
+                ) : (
+                  <CameraOff className="w-8 h-8 text-slate-300" />
+                )}
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-white">
+                  {scanMode === "face" ? "Siap Scan Wajah" : "Kamera Belum Aktif"}
+                </p>
+                <p className="text-xs text-slate-300/80 mt-1 max-w-[240px]">
+                  {scanMode === "face"
+                    ? "Tekan tombol Buka Kamera lalu arahkan wajah di tempat yang cukup cahaya."
+                    : "Tekan tombol Buka Kamera lalu arahkan ke QR Code karyawan Anda."}
+                </p>
+              </div>
             </div>
           )}
+
+          {/* Starting overlay */}
+          {starting && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-900/90 text-white">
+              <Loader2 className="w-8 h-8 text-teal-400 animate-spin" />
+              <p className="text-sm font-semibold">Membuka kamera…</p>
+            </div>
+          )}
+
+          {/* Model loading overlay while camera is already visible */}
+          {active && scanMode === "face" && modelLoadingText && (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-full bg-slate-900/85 backdrop-blur-md border border-white/15 text-white text-xs font-semibold flex items-center gap-2 whitespace-nowrap shadow-lg">
+              <Loader2 className="w-3.5 h-3.5 text-teal-400 animate-spin" />
+              {modelLoadingText}
+            </div>
+          )}
+
+          {/* Live GPS badge on viewport corner */}
+          {active && (
+            <div
+              className={`absolute top-3 right-3 z-20 px-2.5 py-1 rounded-full text-[11px] font-semibold backdrop-blur-md flex items-center gap-1 shadow-md ${
+                gpsStatus === "ready"
+                  ? "bg-emerald-600/90 text-white"
+                  : gpsStatus === "error"
+                  ? "bg-rose-600/90 text-white"
+                  : "bg-slate-900/75 text-amber-300 border border-amber-400/30"
+              }`}
+            >
+              <MapPin className="w-3 h-3" />
+              {gpsStatus === "ready"
+                ? "GPS OK"
+                : gpsStatus === "error"
+                ? "GPS!"
+                : "GPS…"}
+            </div>
+          )}
+
+          {/* QR reticle */}
           {scanning && scanMode === "qr" && (
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <div className="relative overflow-hidden w-48 h-48 border-2 border-emerald-400 rounded-xl shadow-lg shadow-emerald-500/30">
-                <div className="absolute top-0 left-0 right-0 h-0.5 bg-emerald-400 animate-[scan_2s_ease-in-out_infinite]" style={{ animation: "scan 2s ease-in-out infinite" }} />
-              </div>
-            </div>
-          )}
-          {/* Face scan animation overlay when searching but no face found yet */}
-          {scanning && scanMode === "face" && !faceBox && (
-            <div className="absolute inset-0 pointer-events-none flex items-center justify-center overflow-hidden">
-              <div className="w-[60%] aspect-[3/4] max-w-sm rounded-[100px] border border-emerald-500/30 shadow-[inset_0_0_50px_rgba(16,185,129,0.2)] flex items-center justify-center relative overflow-hidden">
-                {/* Laser Scanner */}
-                <div className="absolute top-0 left-0 right-0 h-1 bg-emerald-400 shadow-[0_0_20px_2px_rgba(52,211,153,0.8)] animate-[scan-vertical_2s_linear_infinite]" />
-                <div className="absolute inset-0 border-2 border-dashed border-emerald-500/20 rounded-[100px] animate-[spin_10s_linear_infinite]" />
-                <div className="text-emerald-500/50 flex flex-col items-center gap-2">
-                   <ScanFace className="w-12 h-12 opacity-50 animate-pulse" />
-                   <span className="text-xs font-bold tracking-widest uppercase opacity-70">Arahkan Wajah</span>
-                </div>
+              <div className="relative w-52 h-52 sm:w-56 sm:h-56">
+                <div className="absolute top-0 left-0 w-9 h-9 border-t-4 border-l-4 border-teal-400 rounded-tl-2xl" />
+                <div className="absolute top-0 right-0 w-9 h-9 border-t-4 border-r-4 border-teal-400 rounded-tr-2xl" />
+                <div className="absolute bottom-0 left-0 w-9 h-9 border-b-4 border-l-4 border-teal-400 rounded-bl-2xl" />
+                <div className="absolute bottom-0 right-0 w-9 h-9 border-b-4 border-r-4 border-teal-400 rounded-br-2xl" />
+                <div className="absolute left-3 right-3 h-0.5 bg-teal-400 shadow-[0_0_12px_rgba(45,212,191,0.9)] animate-[scan-qr_2s_ease-in-out_infinite]" />
               </div>
             </div>
           )}
 
+          {/* Face oval guide when searching */}
+          {scanning && scanMode === "face" && !faceBox && !modelLoadingText && (
+            <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+              <div className="w-[58%] max-w-[230px] aspect-[3/4] rounded-[999px] border-2 border-dashed border-teal-400/60 shadow-[0_0_0_9999px_rgba(15,23,42,0.32)] flex flex-col items-center justify-end pb-6">
+                <span className="px-3 py-1 rounded-full bg-slate-900/75 text-teal-200 text-[11px] font-semibold backdrop-blur-sm">
+                  Posisikan wajah di dalam bingkai
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Face tracking box */}
           {scanning && scanMode === "face" && faceBox && (
-            <div 
-              className={`absolute transition-all duration-300 ease-out flex flex-col items-center pointer-events-none`}
-              style={{ left: faceBox.x, top: faceBox.y, width: faceBox.width, height: faceBox.height }}
+            <div
+              className="absolute pointer-events-none transition-all duration-150 ease-out flex flex-col items-center"
+              style={{
+                left: faceBox.x,
+                top: faceBox.y,
+                width: faceBox.width,
+                height: faceBox.height,
+              }}
             >
-              {/* Corner brackets */}
-              <div className={`absolute top-0 left-0 w-8 h-8 border-t-4 border-l-4 rounded-tl-xl transition-colors duration-300 ${faceStatus === "green" ? "border-green-500 shadow-[0_0_15px_rgba(34,197,94,0.5)]" : "border-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.5)]"}`} />
-              <div className={`absolute top-0 right-0 w-8 h-8 border-t-4 border-r-4 rounded-tr-xl transition-colors duration-300 ${faceStatus === "green" ? "border-green-500 shadow-[0_0_15px_rgba(34,197,94,0.5)]" : "border-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.5)]"}`} />
-              <div className={`absolute bottom-0 left-0 w-8 h-8 border-b-4 border-l-4 rounded-bl-xl transition-colors duration-300 ${faceStatus === "green" ? "border-green-500 shadow-[0_0_15px_rgba(34,197,94,0.5)]" : "border-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.5)]"}`} />
-              <div className={`absolute bottom-0 right-0 w-8 h-8 border-b-4 border-r-4 rounded-br-xl transition-colors duration-300 ${faceStatus === "green" ? "border-green-500 shadow-[0_0_15px_rgba(34,197,94,0.5)]" : "border-emerald-500 shadow-[0_0_15px_rgba(16,185,129,0.5)]"}`} />
-              
-              {/* Grid Overlay */}
-              <div className="absolute inset-0 bg-[linear-gradient(rgba(255,255,255,0.05)_1px,transparent_1px),linear-gradient(90deg,rgba(255,255,255,0.05)_1px,transparent_1px)] bg-[size:10px_10px] pointer-events-none rounded-xl overflow-hidden" />
+              <div className={`absolute top-0 left-0 w-7 h-7 border-t-4 border-l-4 rounded-tl-xl ${boxColorClasses}`} />
+              <div className={`absolute top-0 right-0 w-7 h-7 border-t-4 border-r-4 rounded-tr-xl ${boxColorClasses}`} />
+              <div className={`absolute bottom-0 left-0 w-7 h-7 border-b-4 border-l-4 rounded-bl-xl ${boxColorClasses}`} />
+              <div className={`absolute bottom-0 right-0 w-7 h-7 border-b-4 border-r-4 rounded-br-xl ${boxColorClasses}`} />
 
-              {/* Scanning Laser inside box */}
-              {faceStatus !== "green" && (
-                <div className="absolute inset-0 overflow-hidden rounded-xl pointer-events-none">
-                  <div className={`absolute top-0 left-0 right-0 h-1 shadow-[0_0_20px_5px_rgba(16,185,129,0.8)] animate-[scan-vertical_1.5s_linear_infinite] pointer-events-none bg-emerald-400`}>
-                     <div className={`absolute top-0 left-0 right-0 h-16 bg-gradient-to-t to-transparent -translate-y-full from-emerald-500/30`} />
-                  </div>
+              {matchProgress && faceStatus === "green" && (
+                <div className="absolute -top-3 left-1/2 -translate-x-1/2 w-20 h-1.5 bg-slate-900/60 rounded-full overflow-hidden backdrop-blur-sm">
+                  <div
+                    className="h-full bg-emerald-400 transition-all duration-200 rounded-full"
+                    style={{ width: `${Math.min(100, (matchProgress.current / matchProgress.total) * 100)}%` }}
+                  />
                 </div>
               )}
 
-              {/* Target Reticle (Center) */}
-              <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8">
-                 <div className={`absolute inset-0 border-2 rounded-full animate-ping ${faceStatus === "green" ? "border-green-500/80" : "border-emerald-500/80"}`} />
-                 <div className={`absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 rounded-full ${faceStatus === "green" ? "bg-green-500" : "bg-emerald-500"}`} />
-              </div>
-
-              {/* Box Border Background */}
-              <div className={`absolute inset-0 border border-white/20 transition-colors duration-300 rounded-xl ${faceStatus === "green" ? "border-green-500/50 bg-green-500/10" : "border-emerald-500/50 bg-emerald-500/5"}`} />
-
-              {/* Status Badge */}
-              <div className={`absolute -bottom-12 px-5 py-2 rounded-full text-sm font-bold text-white shadow-[0_0_20px_rgba(0,0,0,0.5)] whitespace-nowrap transition-all duration-300 flex items-center gap-2 ${faceStatus === "green" ? "bg-green-500 scale-110 shadow-[0_0_20px_rgba(34,197,94,0.6)]" : faceStatus === "red" ? "bg-red-600 border border-red-500 text-white" : "bg-black/80 border border-emerald-500/50 text-emerald-400 backdrop-blur-md"}`}>
+              <div
+                className={`absolute -bottom-11 px-3.5 py-1.5 rounded-full text-xs font-bold shadow-lg whitespace-nowrap flex items-center gap-1.5 backdrop-blur-md ${statusPillClasses}`}
+              >
                 {faceStatus === "green" ? (
-                  <>
-                    <ScanFace className="w-4 h-4" /> {faceStatusText}
-                  </>
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                 ) : faceStatus === "red" ? (
-                  <>
-                    <AlertTriangle className="w-4 h-4" /> {faceStatusText}
-                  </>
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 ) : (
-                  <>
-                    <Scan className="w-4 h-4 animate-spin" /> {faceStatusText}
-                  </>
+                  <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" />
                 )}
+                {faceStatusText}
               </div>
             </div>
           )}
 
+          {/* Upload QR preview overlay */}
           {uploadScanData && (
-            <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-md">
-              <div className="relative w-[80%] aspect-square max-w-sm flex items-center justify-center p-3 animate-in zoom-in duration-500">
-                {/* 4 Corner brackets */}
-                <div className="absolute top-0 left-0 w-8 h-8 border-t-4 border-l-4 border-emerald-500 rounded-tl-lg shadow-[0_0_15px_rgba(16,185,129,0.5)]" />
-                <div className="absolute top-0 right-0 w-8 h-8 border-t-4 border-r-4 border-emerald-500 rounded-tr-lg shadow-[0_0_15px_rgba(16,185,129,0.5)]" />
-                <div className="absolute bottom-0 left-0 w-8 h-8 border-b-4 border-l-4 border-emerald-500 rounded-bl-lg shadow-[0_0_15px_rgba(16,185,129,0.5)]" />
-                <div className="absolute bottom-0 right-0 w-8 h-8 border-b-4 border-r-4 border-emerald-500 rounded-br-lg shadow-[0_0_15px_rgba(16,185,129,0.5)]" />
-                
-                {/* Image & Scanner */}
-                <div className="relative w-full h-full rounded-xl overflow-hidden bg-black shadow-[0_0_30px_rgba(16,185,129,0.2)]">
-                  <img src={uploadScanData.imageSrc} alt="Uploaded QR" className="w-full h-full object-cover opacity-70 scale-105" />
-                  
-                  {/* Grid Overlay for cyber feel */}
-                  <div className="absolute inset-0 bg-[linear-gradient(rgba(16,185,129,0.15)_1px,transparent_1px),linear-gradient(90deg,rgba(16,185,129,0.15)_1px,transparent_1px)] bg-[size:20px_20px] pointer-events-none" />
-                  
-                  {/* Laser Scanner */}
-                  <div className="absolute top-0 left-0 right-0 h-1 bg-emerald-400 shadow-[0_0_20px_5px_rgba(52,211,153,1)] animate-[scan-vertical_2s_linear_infinite] pointer-events-none">
-                     <div className="absolute top-0 left-0 right-0 h-32 bg-gradient-to-t from-emerald-500/50 to-transparent -translate-y-full" />
+            <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/90 backdrop-blur-md p-6">
+              <div className="relative w-56 h-56 rounded-2xl overflow-hidden border-2 border-teal-400 shadow-2xl">
+                <img
+                  src={uploadScanData.imageSrc}
+                  alt="Uploaded QR"
+                  className="w-full h-full object-cover opacity-80"
+                />
+                <div className="absolute inset-0 flex items-center justify-center bg-slate-900/40">
+                  <div className="px-4 py-2 rounded-full bg-teal-600 text-white text-xs font-bold flex items-center gap-2 shadow-lg">
+                    <CheckCircle2 className="w-4 h-4" /> QR Terbaca!
                   </div>
-                </div>
-
-                <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 bg-black/80 text-emerald-400 border border-emerald-500/50 px-6 py-3 rounded-full text-sm font-bold backdrop-blur-md whitespace-nowrap flex items-center gap-3 shadow-[0_0_30px_rgba(52,211,153,0.4)]">
-                  <Scan className="w-5 h-5 animate-pulse" />
-                  Menganalisis QR...
                 </div>
               </div>
             </div>
@@ -661,46 +1214,33 @@ export function BarcodeScanner({
         </div>
 
         <style>{`
-          @keyframes scan {
-            0%   { transform: translateY(0); }
-            50%  { transform: translateY(190px); }
-            100% { transform: translateY(0); }
-          }
-          @keyframes scan-vertical {
-            0%   { top: 0%; opacity: 0; }
-            5%   { opacity: 1; }
-            95%  { top: 100%; opacity: 1; }
-            100% { top: 100%; opacity: 0; }
+          @keyframes scan-qr {
+            0%, 100% { top: 8%; }
+            50% { top: 90%; }
           }
         `}</style>
 
         {error && (
-          <div className="flex items-start gap-2 bg-amber-50 text-amber-700 rounded-xl p-3 text-sm">
-            <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+          <div className="flex items-start gap-2.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-3 text-xs sm:text-sm leading-relaxed">
+            <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-rose-600" />
             <span>{error}</span>
           </div>
         )}
 
-        <div className="flex flex-col sm:flex-row gap-2">
-          {!active ? (
+        {/* Buttons */}
+        <div className="flex flex-col sm:flex-row gap-2.5">
+          {!active && !starting ? (
             <>
               <button
+                type="button"
                 onClick={startCamera}
-                disabled={disabled || locating}
-                className="w-full flex items-center justify-center gap-2 bg-primary text-primary-foreground px-4 py-2.5 rounded-xl text-sm font-semibold hover:bg-primary/90 disabled:opacity-50 transition-colors"
+                disabled={disabled}
+                className="flex-1 min-h-[46px] flex items-center justify-center gap-2 bg-primary text-primary-foreground px-4 py-3 rounded-xl text-sm font-bold hover:bg-primary/90 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-sm shadow-primary/20"
               >
-                {locating ? (
-                  <>
-                    <span className="w-4 h-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
-                    Mencari Lokasi GPS...
-                  </>
-                ) : (
-                  <>
-                    <Camera className="w-4 h-4" /> Kamera
-                  </>
-                )}
+                <Camera className="w-4 h-4" />
+                {scanMode === "face" ? "Buka Kamera Wajah" : "Buka Kamera QR"}
               </button>
-              
+
               {scanMode === "qr" && (
                 <>
                   <input
@@ -711,9 +1251,10 @@ export function BarcodeScanner({
                     className="hidden"
                   />
                   <button
+                    type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    disabled={disabled || locating}
-                    className="w-full flex items-center justify-center gap-2 bg-muted text-foreground px-4 py-2.5 rounded-xl text-sm font-semibold hover:bg-muted/80 disabled:opacity-50 transition-colors border border-border"
+                    disabled={disabled}
+                    className="flex-1 sm:flex-none min-h-[46px] flex items-center justify-center gap-2 bg-secondary text-secondary-foreground px-4 py-3 rounded-xl text-sm font-semibold hover:bg-secondary/80 active:scale-[0.98] disabled:opacity-50 transition-all border border-border"
                   >
                     <Upload className="w-4 h-4" /> Upload QR
                   </button>
@@ -722,16 +1263,19 @@ export function BarcodeScanner({
             </>
           ) : (
             <button
+              type="button"
               onClick={stopCamera}
-              className="w-full flex items-center justify-center gap-2 bg-red-50 text-red-700 border border-red-200 px-4 py-2.5 rounded-xl text-sm font-semibold hover:bg-red-100 transition-colors"
+              className="w-full min-h-[46px] flex items-center justify-center gap-2 bg-rose-50 text-rose-700 border border-rose-200 px-4 py-3 rounded-xl text-sm font-bold hover:bg-rose-100 active:scale-[0.98] transition-all"
             >
               <CameraOff className="w-4 h-4" /> Matikan Kamera
             </button>
           )}
         </div>
 
-        <p className="text-xs text-muted-foreground text-center">
-          {scanMode === "qr" ? "Arahkan barcode karyawan ke kamera. Scanner otomatis mendeteksi." : "Posisikan wajah Anda di tengah layar kamera. Scanner otomatis mendeteksi."}
+        <p className="text-[11px] text-muted-foreground text-center leading-relaxed">
+          {scanMode === "qr"
+            ? "Arahkan QR Code karyawan ke dalam bingkai. Scanner mendeteksi otomatis."
+            : "Pastikan pencahayaan terang & lepas masker/kacamata gelap. AI otomatis memverifikasi wajah Anda."}
         </p>
       </div>
     </div>

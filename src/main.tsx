@@ -44,52 +44,52 @@ class ErrorBoundary extends Component<Props, State> {
     if (this.state.hasError) {
       return (
         <div style={{
-          minHeight: "100vh",
+          minHeight: "100dvh",
           display: "flex",
           flexDirection: "column",
           alignItems: "center",
           justifyContent: "center",
           padding: "24px",
           fontFamily: "'Plus Jakarta Sans', system-ui, sans-serif",
-          backgroundColor: "#0a192f",
-          color: "#f8fafc",
+          backgroundColor: "#f4f7fb",
+          color: "#0f172a",
           textAlign: "center"
         }}>
           <div style={{
             width: "64px",
             height: "64px",
             borderRadius: "20px",
-            backgroundColor: "#112240",
+            backgroundColor: "#f0fdfa",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            fontSize: "32px",
+            fontSize: "28px",
             marginBottom: "16px",
-            border: "1px solid #1e2d4a"
+            border: "1px solid #99f6e4"
           }}>
             ⚡
           </div>
-          <h2 style={{ fontSize: "20px", fontWeight: "bold", marginBottom: "8px", color: "#f8fafc" }}>
+          <h2 style={{ fontSize: "20px", fontWeight: "700", marginBottom: "8px", color: "#0f172a" }}>
             Aplikasi Perlu Disegarkan
           </h2>
-          <p style={{ fontSize: "13px", color: "#94a3b8", maxWidth: "340px", marginBottom: "24px", lineHeight: "1.5" }}>
-            Terdapat penyesuaian cache versi di HP Anda. Silakan klik tombol di bawah untuk memuat ulang versi terbaru.
+          <p style={{ fontSize: "13px", color: "#64748b", maxWidth: "340px", marginBottom: "24px", lineHeight: "1.5" }}>
+            Terdapat pembaruan cache versi di perangkat Anda. Klik tombol di bawah untuk memuat ulang versi terbaru.
           </p>
           <button
             onClick={this.handleReset}
             style={{
-              backgroundColor: "#fbbf24",
-              color: "#0a192f",
+              backgroundColor: "#0f766e",
+              color: "#ffffff",
               border: "none",
               padding: "14px 28px",
               borderRadius: "14px",
-              fontWeight: "bold",
+              fontWeight: "700",
               fontSize: "14px",
               cursor: "pointer",
-              boxShadow: "0 4px 12px rgba(251, 191, 36, 0.25)"
+              boxShadow: "0 6px 16px rgba(15, 118, 110, 0.25)"
             }}
           >
-            Segarkan & Muat Ulang 🔄
+            Segarkan &amp; Muat Ulang
           </button>
         </div>
       );

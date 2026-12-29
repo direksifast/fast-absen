@@ -245,7 +245,10 @@ export function exportProfessionalExcel({
       r.lemburIn || "-",
       r.lemburOut || "-",
       Number(formatMinutesToDecimal(overtimeMins)),
-      r.pulangCepatReason ? `Pulang Cepat: ${r.pulangCepatReason}` : "-"
+      [
+        r.pulangCepatReason ? `Pulang Cepat: ${r.pulangCepatReason}` : "",
+        r.lemburOut === "04:00" ? "Lembur selesai (batas maks 04:00)" : "",
+      ].filter(Boolean).join(" | ") || "-"
     ]);
   });
 
