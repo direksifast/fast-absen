@@ -14,6 +14,7 @@ import {
   CheckCircle2,
   ShieldCheck,
   Sparkles,
+  RefreshCw,
 } from "lucide-react";
 import { Employee, LocationData, AppSettings } from "../types";
 
@@ -34,7 +35,7 @@ function detectIsIOS(): boolean {
 
 /**
  * Loads face-api.js models once, caches them in memory, and performs a tiny
- * shader warm-up pass so iOS Safari WebGL does not stall on the first frame.
+ * shader warm-up pass so iOS Safari WebGL & Android WebView do not stall on frame 1.
  */
 async function ensureFaceModelsLoaded(
   onProgress?: (label: string) => void
@@ -53,7 +54,7 @@ async function ensureFaceModelsLoaded(
         faceapi.nets.faceRecognitionNet.loadFromUri(FACE_MODEL_URL),
       ]);
 
-      // Warm up WebGL shaders on a tiny dummy canvas so first real frame is fast on iOS
+      // Warm up WebGL shaders on a tiny dummy canvas so first real frame is fast
       onProgress?.("Menyiapkan akselerasi kamera...");
       try {
         const warmCanvas = document.createElement("canvas");
@@ -105,11 +106,9 @@ function mapBoxToObjectCover(
   let offsetY = 0;
 
   if (srcRatio > dstRatio) {
-    // Source is wider than container: cropped horizontally
     scale = dstH / srcH;
     offsetX = (srcW * scale - dstW) / 2;
   } else {
-    // Source is taller than container: cropped vertically
     scale = dstW / srcW;
     offsetY = (srcH * scale - dstH) / 2;
   }
@@ -123,10 +122,7 @@ function mapBoxToObjectCover(
   return { x, y, width, height };
 }
 
-/**
- * Wait until a video element has real frame dimensions ready for canvas draw / inference.
- */
-function waitForVideoReady(video: HTMLVideoElement, timeoutMs = 4000): Promise<void> {
+function waitForVideoReady(video: HTMLVideoElement, timeoutMs = 4500): Promise<void> {
   if (video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
     return Promise.resolve();
   }
@@ -149,77 +145,107 @@ function waitForVideoReady(video: HTMLVideoElement, timeoutMs = 4000): Promise<v
   });
 }
 
-// ─── Reusable GPS Acquisition Helper (Fast with 30s cache) ──────────────────
-function acquireLocation(timeoutMs = 10000): Promise<LocationData> {
+// ─── Resilient GPS Acquisition (High Accuracy -> Network/Wi-Fi Fallback) ─────
+function getPositionPromise(options: PositionOptions): Promise<GeolocationPosition> {
   return new Promise((resolve, reject) => {
-    if (!navigator.geolocation) {
-      reject(new Error("Browser tidak mendukung GPS."));
-      return;
-    }
-
-    let bestPos: GeolocationPosition | null = null;
-    let watchId: number | undefined;
-    let finished = false;
-
-    const cleanup = () => {
-      if (watchId !== undefined) {
-        navigator.geolocation.clearWatch(watchId);
-        watchId = undefined;
-      }
-      clearTimeout(timeoutId);
-    };
-
-    const timeoutId = setTimeout(() => {
-      if (finished) return;
-      finished = true;
-      cleanup();
-      if (bestPos) {
-        resolve({ lat: bestPos.coords.latitude, lng: bestPos.coords.longitude });
-      } else {
-        reject(new Error("Waktu tunggu GPS habis. Pastikan lokasi HP aktif."));
-      }
-    }, timeoutMs);
-
-    try {
-      watchId = navigator.geolocation.watchPosition(
-        (position) => {
-          if (finished) return;
-          if (!bestPos || position.coords.accuracy < bestPos.coords.accuracy) {
-            bestPos = position;
-          }
-          // Lock immediately once accuracy is reasonably good (<= 150m)
-          if (position.coords.accuracy <= 150) {
-            finished = true;
-            cleanup();
-            resolve({ lat: position.coords.latitude, lng: position.coords.longitude });
-          }
-        },
-        (error) => {
-          if (finished) return;
-          if (!bestPos) {
-            finished = true;
-            cleanup();
-            reject(
-              new Error(
-                error.code === error.PERMISSION_DENIED
-                  ? "Akses lokasi GPS ditolak. Izinkan lokasi di pengaturan browser/HP."
-                  : "Gagal mendapatkan lokasi GPS. Pastikan GPS aktif dan sinyal cukup."
-              )
-            );
-          }
-        },
-        {
-          enableHighAccuracy: true,
-          timeout: timeoutMs,
-          maximumAge: 30000, // Allow cached recent fix so iOS locks much faster
-        }
-      );
-    } catch {
-      finished = true;
-      cleanup();
-      reject(new Error("Gagal mengakses layanan GPS perangkat."));
-    }
+    navigator.geolocation.getCurrentPosition(resolve, reject, options);
   });
+}
+
+async function acquireLocation(timeoutMs = 10000): Promise<LocationData> {
+  if (!navigator.geolocation) {
+    throw new Error("Perangkat/browser tidak mendukung GPS.");
+  }
+
+  // Step 1: Try high accuracy GPS with watchPosition (accepts <= 300m immediately)
+  try {
+    const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+      let bestPos: GeolocationPosition | null = null;
+      let watchId: number | undefined;
+      let finished = false;
+
+      const cleanup = () => {
+        if (watchId !== undefined) {
+          navigator.geolocation.clearWatch(watchId);
+          watchId = undefined;
+        }
+        clearTimeout(timer);
+      };
+
+      const timer = setTimeout(() => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        if (bestPos) resolve(bestPos);
+        else reject(new Error("HIGH_ACCURACY_TIMEOUT"));
+      }, timeoutMs);
+
+      try {
+        watchId = navigator.geolocation.watchPosition(
+          (position) => {
+            if (finished) return;
+            if (!bestPos || position.coords.accuracy < bestPos.coords.accuracy) {
+              bestPos = position;
+            }
+            if (position.coords.accuracy <= 300) {
+              finished = true;
+              cleanup();
+              resolve(position);
+            }
+          },
+          (error) => {
+            if (finished) return;
+            if (error.code === error.PERMISSION_DENIED) {
+              finished = true;
+              cleanup();
+              reject(error);
+            } else if (!bestPos) {
+              finished = true;
+              cleanup();
+              reject(error);
+            }
+          },
+          {
+            enableHighAccuracy: true,
+            timeout: timeoutMs,
+            maximumAge: 60000,
+          }
+        );
+      } catch (e) {
+        finished = true;
+        cleanup();
+        reject(e);
+      }
+    });
+
+    return { lat: pos.coords.latitude, lng: pos.coords.longitude };
+  } catch (err: any) {
+    // If permission was explicitly denied, do not retry silently
+    if (err?.code === 1) {
+      throw new Error(
+        "Izin lokasi GPS ditolak. Aktifkan izin Lokasi untuk FAST ABSEN di Pengaturan HP."
+      );
+    }
+
+    // Step 2: Indoor fallback using network/Wi-Fi/cell location (fast on Android!)
+    try {
+      const fallbackPos = await getPositionPromise({
+        enableHighAccuracy: false,
+        timeout: 8000,
+        maximumAge: 180000,
+      });
+      return { lat: fallbackPos.coords.latitude, lng: fallbackPos.coords.longitude };
+    } catch (fbErr: any) {
+      if (fbErr?.code === 1) {
+        throw new Error(
+          "Izin lokasi GPS ditolak. Aktifkan izin Lokasi untuk FAST ABSEN di Pengaturan HP."
+        );
+      }
+      throw new Error(
+        "Gagal mengunci lokasi GPS. Pastikan GPS/Lokasi HP aktif & beri izin lokasi akurat."
+      );
+    }
+  }
 }
 
 export function BarcodeScanner({
@@ -246,7 +272,6 @@ export function BarcodeScanner({
   const detectingRef = useRef(false);
   const sessionIdRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const rafRef = useRef<number | null>(null);
   const offscreenCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const locationPromiseRef = useRef<Promise<LocationData> | null>(null);
   const locationValueRef = useRef<LocationData | null>(null);
@@ -267,8 +292,15 @@ export function BarcodeScanner({
 
   const [faceStatus, setFaceStatus] = useState<"idle" | "matching" | "green" | "red">("idle");
   const [faceStatusText, setFaceStatusText] = useState<string>("Mencari wajah...");
-  const [faceBox, setFaceBox] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
-  const [matchProgress, setMatchProgress] = useState<{ current: number; total: number } | null>(null);
+  const [faceBox, setFaceBox] = useState<{
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [matchProgress, setMatchProgress] = useState<{ current: number; total: number } | null>(
+    null
+  );
 
   const [gpsStatus, setGpsStatus] = useState<"idle" | "searching" | "ready" | "error">("idle");
   const [uploadScanData, setUploadScanData] = useState<{ imageSrc: string } | null>(null);
@@ -283,7 +315,7 @@ export function BarcodeScanner({
     }
   }, [appSettings.allowQrScan, appSettings.allowFaceScan, forceMode, scanMode]);
 
-  // Preload face AI models silently when face scan mode is selected so opening camera is instant
+  // Preload face AI models silently when face scan mode is selected
   useEffect(() => {
     if (scanMode !== "face" || !appSettings.allowFaceScan || faceModelsLoaded) return;
     let cancelled = false;
@@ -313,10 +345,6 @@ export function BarcodeScanner({
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    if (rafRef.current) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
@@ -333,7 +361,6 @@ export function BarcodeScanner({
     setMatchProgress(null);
   }, []);
 
-  // Capture a compact JPEG proof photo (max 640px wide so iOS upload is fast)
   const capturePhoto = useCallback((): string | undefined => {
     const video = videoRef.current;
     if (!video || video.videoWidth === 0 || video.videoHeight === 0) return undefined;
@@ -377,32 +404,68 @@ export function BarcodeScanner({
     return c;
   };
 
+  // Start or restart GPS fetch cleanly (never keeps a dead rejected promise!)
+  const startGpsFetch = useCallback((mySession: number) => {
+    setGpsStatus("searching");
+    const locPromise = acquireLocation(10000);
+    locationPromiseRef.current = locPromise;
+    locPromise
+      .then((loc) => {
+        if (sessionIdRef.current === mySession) {
+          locationValueRef.current = loc;
+          setGpsStatus("ready");
+        }
+      })
+      .catch(() => {
+        // Clear dead promise so next attempt retries fresh!
+        if (locationPromiseRef.current === locPromise) {
+          locationPromiseRef.current = null;
+        }
+        if (sessionIdRef.current === mySession) {
+          setGpsStatus("error");
+        }
+      });
+    return locPromise;
+  }, []);
+
   const resolveGpsForScan = useCallback(async (): Promise<LocationData | null> => {
     if (locationValueRef.current) return locationValueRef.current;
+
     if (locationPromiseRef.current) {
       try {
         const loc = await locationPromiseRef.current;
         locationValueRef.current = loc;
         setGpsStatus("ready");
         return loc;
-      } catch (err: any) {
-        setGpsStatus("error");
-        setError(err?.message || "Gagal mendapatkan lokasi GPS. Pastikan akses lokasi diizinkan.");
-        return null;
+      } catch {
+        // Clear rejected promise and fall through to a fresh retry
+        locationPromiseRef.current = null;
       }
     }
+
     setGpsStatus("searching");
     try {
       const loc = await acquireLocation(10000);
       locationValueRef.current = loc;
+      locationPromiseRef.current = null;
       setGpsStatus("ready");
       return loc;
     } catch (err: any) {
+      locationPromiseRef.current = null;
       setGpsStatus("error");
-      setError(err?.message || "Gagal mendapatkan lokasi GPS. Pastikan akses lokasi diizinkan.");
+      setError(
+        err?.message || "Gagal mendapatkan lokasi GPS. Pastikan izin lokasi diaktifkan."
+      );
       return null;
     }
   }, []);
+
+  const handleRetryGps = useCallback(() => {
+    setError(null);
+    locationValueRef.current = null;
+    locationPromiseRef.current = null;
+    startGpsFetch(sessionIdRef.current);
+  }, [startGpsFetch]);
 
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -473,26 +536,12 @@ export function BarcodeScanner({
     setMatchProgress(null);
     setFaceStatus("idle");
     setFaceStatusText("Mencari wajah...");
-
-    // 1. Start GPS in PARALLEL (NEVER block camera opening on iOS!)
-    setGpsStatus("searching");
     locationValueRef.current = null;
-    const locPromise = acquireLocation(12000);
-    locationPromiseRef.current = locPromise;
-    locPromise
-      .then((loc) => {
-        if (sessionIdRef.current === mySession) {
-          locationValueRef.current = loc;
-          setGpsStatus("ready");
-        }
-      })
-      .catch(() => {
-        if (sessionIdRef.current === mySession) {
-          setGpsStatus("error");
-        }
-      });
+    locationPromiseRef.current = null;
 
-    // 2. Open camera IMMEDIATELY inside user gesture handler (critical for iOS Safari)
+    // 1. Open camera FIRST inside user gesture handler!
+    // Crucial on BOTH iOS Safari (gesture requirement) AND Capacitor Android
+    // (prevents Camera + GPS permission popups from overwriting BridgeWebChromeClient's single listener!).
     let stream: MediaStream;
     try {
       const idealConstraints: MediaStreamConstraints =
@@ -531,16 +580,15 @@ export function BarcodeScanner({
       if (sessionIdRef.current !== mySession) return;
       setStarting(false);
       if (camErr?.name === "NotAllowedError") {
-        setError("Akses kamera ditolak. Izinkan kamera di pengaturan browser/HP Anda.");
+        setError("Akses kamera ditolak. Izinkan kamera di pengaturan aplikasi/HP Anda.");
       } else if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setError("Kamera diblokir browser. Pastikan URL diawali 'https://'.");
+        setError("Kamera diblokir. Pastikan URL diawali 'https://'.");
       } else {
         setError(camErr?.message || "Gagal membuka kamera perangkat.");
       }
       return;
     }
 
-    // If user closed scanner while permission dialog was open, immediately release camera
     if (sessionIdRef.current !== mySession) {
       stream.getTracks().forEach((t) => t.stop());
       return;
@@ -556,9 +604,9 @@ export function BarcodeScanner({
       try {
         await video.play();
       } catch {
-        // iOS may retry play automatically once metadata arrives
+        // retry automatically once metadata arrives
       }
-      await waitForVideoReady(video, 4000);
+      await waitForVideoReady(video, 4500);
     }
 
     if (sessionIdRef.current !== mySession) return;
@@ -568,10 +616,14 @@ export function BarcodeScanner({
     detectingRef.current = true;
     setScanning(true);
 
+    // 2. NOW trigger GPS acquisition cleanly in the background (zero permission collision!)
+    startGpsFetch(mySession);
+
     // ─── MODE 1: QR CODE SCANNER ──────────────────────────────────────────────
     if (scanMode === "qr") {
       const qrLoop = async () => {
-        if (!detectingRef.current || sessionIdRef.current !== mySession || !videoRef.current) return;
+        if (!detectingRef.current || sessionIdRef.current !== mySession || !videoRef.current)
+          return;
         try {
           const v = videoRef.current;
           if (v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
@@ -593,7 +645,9 @@ export function BarcodeScanner({
                 const val = code.data;
                 if (employees.find((e) => e.id === val)) {
                   if (targetEmployeeId && val !== targetEmployeeId) {
-                    setError(`QR Code tidak cocok! Scan QR Code milik Anda sendiri (${targetEmployeeId}).`);
+                    setError(
+                      `QR Code tidak cocok! Scan QR Code milik Anda sendiri (${targetEmployeeId}).`
+                    );
                   } else {
                     detectingRef.current = false;
                     setScanning(false);
@@ -618,14 +672,14 @@ export function BarcodeScanner({
           // continue loop
         }
         if (detectingRef.current && sessionIdRef.current === mySession) {
-          timerRef.current = setTimeout(qrLoop, 80);
+          timerRef.current = setTimeout(qrLoop, 90);
         }
       };
       qrLoop();
       return;
     }
 
-    // ─── MODE 2: FACE SCAN (OPTIMIZED FOR iOS SAFARI & ANDROID) ──────────────
+    // ─── MODE 2: FACE SCAN (STEADY & FAST ON ANDROID APK + iOS SAFARI) ────────
     try {
       if (!faceModelsLoaded) {
         setModelLoadingText("Memuat modul AI wajah...");
@@ -640,37 +694,40 @@ export function BarcodeScanner({
       console.error("Failed to load face recognition models:", err);
       if (sessionIdRef.current === mySession) {
         setModelLoadingText(null);
-        setError("Gagal memuat model biometrik wajah. Pastikan koneksi internet stabil lalu coba lagi.");
+        setError(
+          "Gagal memuat model biometrik wajah. Pastikan koneksi internet aktif lalu coba lagi."
+        );
       }
       return;
     }
 
     const targetEmp = employees.find((e) => e.id === targetEmployeeId);
     const hasRegisteredFace = !!(targetEmp?.faceDescriptor && targetEmp.faceDescriptor.length > 0);
-    // Pre-build Float32Array descriptors once outside the hot loop!
     const savedTargetDescriptor =
       hasRegisteredFace && targetEmp?.faceDescriptor
         ? new Float32Array(targetEmp.faceDescriptor)
         : null;
     const otherEmpDescriptors = employees
-      .filter((emp) => emp.id !== targetEmployeeId && emp.faceDescriptor && emp.faceDescriptor.length > 0)
+      .filter(
+        (emp) => emp.id !== targetEmployeeId && emp.faceDescriptor && emp.faceDescriptor.length > 0
+      )
       .map((emp) => ({
         name: emp.name,
         descriptor: new Float32Array(emp.faceDescriptor!),
       }));
 
-    const REQUIRED_MATCH_FRAMES = 2; // Fast & reliable on iOS (down from 4)
-    const REQUIRED_ENROLL_FRAMES = 3; // Fast enrollment (down from 5)
+    const REQUIRED_MATCH_FRAMES = 2;
+    const REQUIRED_ENROLL_FRAMES = 3;
     const STRICT_THRESHOLD = 0.55;
-    const DET_MAX_DIM = isIOS ? 256 : 320;
+    const DET_MAX_DIM = isIOS ? 320 : 416;
     const detectorOpts = new faceapi.TinyFaceDetectorOptions({
       inputSize: isIOS ? 160 : 224,
-      scoreThreshold: 0.45,
+      scoreThreshold: 0.4,
     });
 
     let consistentFrames = 0;
+    let missedFrames = 0;
     let isScanned = false;
-    let frameSkipCount = 0;
 
     const faceLoop = async () => {
       if (!detectingRef.current || sessionIdRef.current !== mySession || isScanned) return;
@@ -680,15 +737,14 @@ export function BarcodeScanner({
         return;
       }
 
-      let nextDelay = isIOS ? 90 : 40;
+      let nextDelay = isIOS ? 100 : 60;
 
       try {
-        // Draw downscaled video frame into reusable tiny canvas (huge speedup on iOS!)
         const srcW = v.videoWidth;
         const srcH = v.videoHeight;
         const ratio = Math.min(DET_MAX_DIM / srcW, DET_MAX_DIM / srcH, 1);
         const detW = Math.max(160, Math.round(srcW * ratio));
-        const detH = Math.max(120, Math.round(srcH * ratio));
+        const detH = Math.max(160, Math.round(srcH * ratio));
 
         const detCanvas = ensureOffscreenCanvas(detW, detH);
         const ctx = detCanvas.getContext("2d");
@@ -698,178 +754,173 @@ export function BarcodeScanner({
         }
         ctx.drawImage(v, 0, 0, detW, detH);
 
-        // Stage 1: Lightweight face presence check first (no heavy ResNet on empty frames!)
-        const quickDet = await faceapi.detectSingleFace(detCanvas, detectorOpts);
+        // Single clean detection pass with landmarks & descriptor
+        // (avoids mismatch/flicker between separate quickDet and fullDet calls!)
+        const fullDetection = await faceapi
+          .detectSingleFace(detCanvas, detectorOpts)
+          .withFaceLandmarks(true)
+          .withFaceDescriptor();
+
         if (!detectingRef.current || sessionIdRef.current !== mySession || isScanned) return;
 
-        if (!quickDet) {
-          consistentFrames = 0;
-          setFaceBox(null);
-          setMatchProgress(null);
-          setFaceStatus("idle");
-          setFaceStatusText("Mencari wajah...");
-          nextDelay = isIOS ? 110 : 60;
+        if (!fullDetection) {
+          missedFrames += 1;
+          // 2-frame grace window so UI does not violently flicker on tiny motion/blur
+          if (missedFrames >= 3) {
+            consistentFrames = 0;
+            setFaceBox(null);
+            setMatchProgress(null);
+            setFaceStatus("idle");
+            setFaceStatusText("Mencari wajah...");
+          }
+          nextDelay = isIOS ? 110 : 80;
         } else {
+          missedFrames = 0;
           const displayW = v.clientWidth;
           const displayH = v.clientHeight;
-          const mappedBox = mapBoxToObjectCover(quickDet.box, detW, detH, displayW, displayH, true);
+          const mappedBox = mapBoxToObjectCover(
+            fullDetection.detection.box,
+            detW,
+            detH,
+            displayW,
+            displayH,
+            true
+          );
           setFaceBox(mappedBox);
 
-          // Ensure face is large enough in frame for accurate matching
-          const faceSizeRatio = quickDet.box.width / detW;
-          if (faceSizeRatio < 0.16) {
+          const faceSizeRatio = fullDetection.detection.box.width / detW;
+          if (faceSizeRatio < 0.14) {
             consistentFrames = 0;
             setMatchProgress(null);
             setFaceStatus("idle");
             setFaceStatusText("Dekatkan wajah ke kamera");
-            nextDelay = isIOS ? 100 : 60;
+            nextDelay = 120;
           } else if (!targetEmployeeId || !targetEmp) {
             setError("Wajib pilih nama karyawan terlebih dahulu sebelum Face Scan!");
             setFaceStatus("red");
             setFaceStatusText("Pilih karyawan terlebih dahulu");
             nextDelay = 250;
           } else {
-            // Stage 2: Extract landmarks + 128-d descriptor only when a clear face is present
-            setFaceStatus((prev) => (prev === "green" ? "green" : "matching"));
-            setFaceStatusText((prev) =>
-              prev.startsWith("Wajah Cocok") || prev.startsWith("Registrasi")
-                ? prev
-                : "Memverifikasi wajah..."
-            );
-
-            // Brief yield on iOS so UI paints the box before heavy descriptor inference
-            if (isIOS && frameSkipCount === 0) {
-              frameSkipCount = 1;
-              timerRef.current = setTimeout(faceLoop, 16);
-              return;
-            }
-            frameSkipCount = 0;
-
-            const fullDetection = await faceapi
-              .detectSingleFace(detCanvas, detectorOpts)
-              .withFaceLandmarks(true)
-              .withFaceDescriptor();
-
-            if (!detectingRef.current || sessionIdRef.current !== mySession || isScanned) return;
-
-            if (!fullDetection) {
-              nextDelay = isIOS ? 90 : 50;
-            } else {
-              // Cross-check against other employees (anti-titip absen)
-              let closestOtherEmp: { name: string; distance: number } | null = null;
-              for (let i = 0; i < otherEmpDescriptors.length; i++) {
-                const other = otherEmpDescriptors[i];
-                const dist = faceapi.euclideanDistance(fullDetection.descriptor, other.descriptor);
-                if (!closestOtherEmp || dist < closestOtherEmp.distance) {
-                  closestOtherEmp = { name: other.name, distance: dist };
-                }
+            // Cross-check against other employees (anti-titip absen)
+            let closestOtherEmp: { name: string; distance: number } | null = null;
+            for (let i = 0; i < otherEmpDescriptors.length; i++) {
+              const other = otherEmpDescriptors[i];
+              const dist = faceapi.euclideanDistance(fullDetection.descriptor, other.descriptor);
+              if (!closestOtherEmp || dist < closestOtherEmp.distance) {
+                closestOtherEmp = { name: other.name, distance: dist };
               }
+            }
 
-              if (savedTargetDescriptor) {
-                const targetDistance = faceapi.euclideanDistance(
-                  fullDetection.descriptor,
-                  savedTargetDescriptor
+            if (savedTargetDescriptor) {
+              const targetDistance = faceapi.euclideanDistance(
+                fullDetection.descriptor,
+                savedTargetDescriptor
+              );
+
+              if (
+                closestOtherEmp &&
+                closestOtherEmp.distance <= STRICT_THRESHOLD &&
+                closestOtherEmp.distance < targetDistance
+              ) {
+                consistentFrames = 0;
+                setMatchProgress(null);
+                setFaceStatus("red");
+                setFaceStatusText(`Terdeteksi: ${closestOtherEmp.name}`);
+                setError(
+                  `Wajah ini terdeteksi sebagai ${closestOtherEmp.name}, bukan ${targetEmp.name}. Titip absen ditolak!`
                 );
+                nextDelay = 260;
+              } else if (targetDistance <= STRICT_THRESHOLD) {
+                setError(null);
+                consistentFrames += 1;
+                setFaceStatus("green");
+                setMatchProgress({ current: consistentFrames, total: REQUIRED_MATCH_FRAMES });
+                setFaceStatusText(`Wajah Cocok (${consistentFrames}/${REQUIRED_MATCH_FRAMES})`);
 
-                if (
-                  closestOtherEmp &&
-                  closestOtherEmp.distance <= STRICT_THRESHOLD &&
-                  closestOtherEmp.distance < targetDistance
-                ) {
-                  consistentFrames = 0;
-                  setMatchProgress(null);
-                  setFaceStatus("red");
-                  setFaceStatusText(`Terdeteksi: ${closestOtherEmp.name}`);
-                  setError(
-                    `Wajah ini terdeteksi sebagai ${closestOtherEmp.name}, bukan ${targetEmp.name}. Titip absen ditolak!`
-                  );
-                  nextDelay = 250;
-                } else if (targetDistance <= STRICT_THRESHOLD) {
-                  setError(null);
-                  consistentFrames += 1;
-                  setFaceStatus("green");
-                  setMatchProgress({ current: consistentFrames, total: REQUIRED_MATCH_FRAMES });
-                  setFaceStatusText(`Wajah Cocok (${consistentFrames}/${REQUIRED_MATCH_FRAMES})`);
-
-                  if (consistentFrames >= REQUIRED_MATCH_FRAMES) {
-                    isScanned = true;
-                    detectingRef.current = false;
-                    const photo = capturePhoto();
-                    setFaceStatusText("Mengunci lokasi GPS...");
-                    const locData = await resolveGpsForScan();
-                    if (sessionIdRef.current !== mySession) return;
-                    if (!locData) {
-                      // Keep camera open so user can retry once GPS is enabled
-                      isScanned = false;
-                      consistentFrames = 0;
-                      setMatchProgress(null);
-                      detectingRef.current = true;
-                    } else {
-                      setFaceStatusText(`Terverifikasi: ${targetEmp.name}`);
-                      setScanning(false);
-                      setTimeout(() => {
-                        stopCamera();
-                        onScan(targetEmployeeId, photo, locData);
-                      }, 280);
-                      return;
-                    }
-                  }
-                } else {
-                  consistentFrames = 0;
-                  setMatchProgress(null);
-                  setFaceStatus("red");
-                  const similarity = Math.max(0, Math.round((1 - targetDistance) * 100));
-                  setFaceStatusText(`Tidak cocok (${similarity}%)`);
-                  setError(
-                    `Wajah tidak cocok dengan profil ${targetEmp.name} (Kemiripan: ${similarity}%). Pastikan pencahayaan cukup.`
-                  );
-                  nextDelay = 180;
-                }
-              } else {
-                // First-time auto-enrollment
-                if (closestOtherEmp && closestOtherEmp.distance <= STRICT_THRESHOLD) {
-                  consistentFrames = 0;
-                  setMatchProgress(null);
-                  setFaceStatus("red");
-                  setFaceStatusText(`Terdaftar: ${closestOtherEmp.name}`);
-                  setError(
-                    `Wajah ini sudah terdaftar atas nama ${closestOtherEmp.name}. Tidak dapat didaftarkan untuk ${targetEmp.name}!`
-                  );
-                  nextDelay = 250;
-                } else {
-                  setError(null);
-                  consistentFrames += 1;
-                  setFaceStatus("green");
-                  setMatchProgress({ current: consistentFrames, total: REQUIRED_ENROLL_FRAMES });
-                  setFaceStatusText(`Merekam wajah (${consistentFrames}/${REQUIRED_ENROLL_FRAMES})`);
-
-                  if (consistentFrames >= REQUIRED_ENROLL_FRAMES) {
-                    isScanned = true;
-                    detectingRef.current = false;
-                    setFaceStatusText("Mengunci lokasi GPS...");
-                    const photo = capturePhoto();
-                    const descriptorArr = Array.from(fullDetection.descriptor);
-                    const locData = await resolveGpsForScan();
-                    if (sessionIdRef.current !== mySession) return;
-                    if (!locData) {
-                      isScanned = false;
-                      consistentFrames = 0;
-                      setMatchProgress(null);
-                      detectingRef.current = true;
-                    } else {
-                      setScanning(false);
-                      setFaceStatusText("Menyimpan biometrik...");
-                      if (onRegisterFace) {
-                        try {
-                          await onRegisterFace(targetEmployeeId, descriptorArr, photo);
-                        } catch (regErr) {
-                          console.error("Face registration error:", regErr);
-                        }
-                      }
+                if (consistentFrames >= REQUIRED_MATCH_FRAMES) {
+                  isScanned = true;
+                  detectingRef.current = false;
+                  const photo = capturePhoto();
+                  setFaceStatusText("Mengunci lokasi GPS...");
+                  const locData = await resolveGpsForScan();
+                  if (sessionIdRef.current !== mySession) return;
+                  if (!locData) {
+                    // Stop loop briefly instead of hammering GPS in an infinite flicker loop
+                    setFaceStatus("red");
+                    setFaceStatusText("GPS belum terkunci");
+                    isScanned = false;
+                    consistentFrames = 0;
+                    setMatchProgress(null);
+                    detectingRef.current = true;
+                    nextDelay = 1800;
+                  } else {
+                    setFaceStatusText(`Terverifikasi: ${targetEmp.name}`);
+                    setScanning(false);
+                    setTimeout(() => {
                       stopCamera();
                       onScan(targetEmployeeId, photo, locData);
-                      return;
+                    }, 260);
+                    return;
+                  }
+                }
+              } else {
+                consistentFrames = 0;
+                setMatchProgress(null);
+                setFaceStatus("red");
+                const similarity = Math.max(0, Math.round((1 - targetDistance) * 100));
+                setFaceStatusText(`Tidak cocok (${similarity}%)`);
+                setError(
+                  `Wajah tidak cocok dengan profil ${targetEmp.name} (Kemiripan: ${similarity}%). Pastikan pencahayaan cukup.`
+                );
+                nextDelay = 220;
+              }
+            } else {
+              // First-time auto-enrollment
+              if (closestOtherEmp && closestOtherEmp.distance <= STRICT_THRESHOLD) {
+                consistentFrames = 0;
+                setMatchProgress(null);
+                setFaceStatus("red");
+                setFaceStatusText(`Terdaftar: ${closestOtherEmp.name}`);
+                setError(
+                  `Wajah ini sudah terdaftar atas nama ${closestOtherEmp.name}. Tidak dapat didaftarkan untuk ${targetEmp.name}!`
+                );
+                nextDelay = 260;
+              } else {
+                setError(null);
+                consistentFrames += 1;
+                setFaceStatus("green");
+                setMatchProgress({ current: consistentFrames, total: REQUIRED_ENROLL_FRAMES });
+                setFaceStatusText(`Merekam wajah (${consistentFrames}/${REQUIRED_ENROLL_FRAMES})`);
+
+                if (consistentFrames >= REQUIRED_ENROLL_FRAMES) {
+                  isScanned = true;
+                  detectingRef.current = false;
+                  setFaceStatusText("Mengunci lokasi GPS...");
+                  const photo = capturePhoto();
+                  const descriptorArr = Array.from(fullDetection.descriptor);
+                  const locData = await resolveGpsForScan();
+                  if (sessionIdRef.current !== mySession) return;
+                  if (!locData) {
+                    setFaceStatus("red");
+                    setFaceStatusText("GPS belum terkunci");
+                    isScanned = false;
+                    consistentFrames = 0;
+                    setMatchProgress(null);
+                    detectingRef.current = true;
+                    nextDelay = 1800;
+                  } else {
+                    setScanning(false);
+                    setFaceStatusText("Menyimpan biometrik...");
+                    if (onRegisterFace) {
+                      try {
+                        await onRegisterFace(targetEmployeeId, descriptorArr, photo);
+                      } catch (regErr) {
+                        console.error("Face registration error:", regErr);
+                      }
                     }
+                    stopCamera();
+                    onScan(targetEmployeeId, photo, locData);
+                    return;
                   }
                 }
               }
@@ -878,7 +929,7 @@ export function BarcodeScanner({
         }
       } catch (loopErr) {
         console.warn("Face detection loop warning:", loopErr);
-        nextDelay = 180;
+        nextDelay = 200;
       }
 
       if (detectingRef.current && sessionIdRef.current === mySession && !isScanned) {
@@ -892,6 +943,7 @@ export function BarcodeScanner({
     employees,
     targetEmployeeId,
     capturePhoto,
+    startGpsFetch,
     resolveGpsForScan,
     stopCamera,
     onScan,
@@ -907,7 +959,6 @@ export function BarcodeScanner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scanMode]);
 
-  // ─── Disabled / Maintenance states ────────────────────────────────────────
   if (forceMode === "face" && !appSettings.allowFaceScan) {
     return (
       <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 text-center">
@@ -1071,7 +1122,6 @@ export function BarcodeScanner({
             } ${scanMode === "face" ? "-scale-x-100" : ""}`}
           />
 
-          {/* Idle placeholder */}
           {!active && !starting && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center bg-gradient-to-b from-slate-800 to-slate-900">
               <div className="w-16 h-16 rounded-2xl bg-white/10 backdrop-blur-sm flex items-center justify-center border border-white/15">
@@ -1094,7 +1144,6 @@ export function BarcodeScanner({
             </div>
           )}
 
-          {/* Starting overlay */}
           {starting && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-slate-900/90 text-white">
               <Loader2 className="w-8 h-8 text-teal-400 animate-spin" />
@@ -1102,7 +1151,6 @@ export function BarcodeScanner({
             </div>
           )}
 
-          {/* Model loading overlay while camera is already visible */}
           {active && scanMode === "face" && modelLoadingText && (
             <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-full bg-slate-900/85 backdrop-blur-md border border-white/15 text-white text-xs font-semibold flex items-center gap-2 whitespace-nowrap shadow-lg">
               <Loader2 className="w-3.5 h-3.5 text-teal-400 animate-spin" />
@@ -1110,7 +1158,6 @@ export function BarcodeScanner({
             </div>
           )}
 
-          {/* Live GPS badge on viewport corner */}
           {active && (
             <div
               className={`absolute top-3 right-3 z-20 px-2.5 py-1 rounded-full text-[11px] font-semibold backdrop-blur-md flex items-center gap-1 shadow-md ${
@@ -1122,15 +1169,10 @@ export function BarcodeScanner({
               }`}
             >
               <MapPin className="w-3 h-3" />
-              {gpsStatus === "ready"
-                ? "GPS OK"
-                : gpsStatus === "error"
-                ? "GPS!"
-                : "GPS…"}
+              {gpsStatus === "ready" ? "GPS OK" : gpsStatus === "error" ? "GPS!" : "GPS…"}
             </div>
           )}
 
-          {/* QR reticle */}
           {scanning && scanMode === "qr" && (
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
               <div className="relative w-52 h-52 sm:w-56 sm:h-56">
@@ -1143,7 +1185,6 @@ export function BarcodeScanner({
             </div>
           )}
 
-          {/* Face oval guide when searching */}
           {scanning && scanMode === "face" && !faceBox && !modelLoadingText && (
             <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
               <div className="w-[58%] max-w-[230px] aspect-[3/4] rounded-[999px] border-2 border-dashed border-teal-400/60 shadow-[0_0_0_9999px_rgba(15,23,42,0.32)] flex flex-col items-center justify-end pb-6">
@@ -1154,7 +1195,6 @@ export function BarcodeScanner({
             </div>
           )}
 
-          {/* Face tracking box */}
           {scanning && scanMode === "face" && faceBox && (
             <div
               className="absolute pointer-events-none transition-all duration-150 ease-out flex flex-col items-center"
@@ -1174,7 +1214,9 @@ export function BarcodeScanner({
                 <div className="absolute -top-3 left-1/2 -translate-x-1/2 w-20 h-1.5 bg-slate-900/60 rounded-full overflow-hidden backdrop-blur-sm">
                   <div
                     className="h-full bg-emerald-400 transition-all duration-200 rounded-full"
-                    style={{ width: `${Math.min(100, (matchProgress.current / matchProgress.total) * 100)}%` }}
+                    style={{
+                      width: `${Math.min(100, (matchProgress.current / matchProgress.total) * 100)}%`,
+                    }}
                   />
                 </div>
               )}
@@ -1194,7 +1236,6 @@ export function BarcodeScanner({
             </div>
           )}
 
-          {/* Upload QR preview overlay */}
           {uploadScanData && (
             <div className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/90 backdrop-blur-md p-6">
               <div className="relative w-56 h-56 rounded-2xl overflow-hidden border-2 border-teal-400 shadow-2xl">
@@ -1223,11 +1264,10 @@ export function BarcodeScanner({
         {error && (
           <div className="flex items-start gap-2.5 bg-rose-50 border border-rose-200 text-rose-800 rounded-xl p-3 text-xs sm:text-sm leading-relaxed">
             <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-rose-600" />
-            <span>{error}</span>
+            <span className="flex-1">{error}</span>
           </div>
         )}
 
-        {/* Buttons */}
         <div className="flex flex-col sm:flex-row gap-2.5">
           {!active && !starting ? (
             <>
@@ -1262,13 +1302,24 @@ export function BarcodeScanner({
               )}
             </>
           ) : (
-            <button
-              type="button"
-              onClick={stopCamera}
-              className="w-full min-h-[46px] flex items-center justify-center gap-2 bg-rose-50 text-rose-700 border border-rose-200 px-4 py-3 rounded-xl text-sm font-bold hover:bg-rose-100 active:scale-[0.98] transition-all"
-            >
-              <CameraOff className="w-4 h-4" /> Matikan Kamera
-            </button>
+            <>
+              {gpsStatus === "error" && (
+                <button
+                  type="button"
+                  onClick={handleRetryGps}
+                  className="flex-1 min-h-[46px] flex items-center justify-center gap-2 bg-amber-50 text-amber-800 border border-amber-200 px-4 py-3 rounded-xl text-sm font-bold hover:bg-amber-100 active:scale-[0.98] transition-all"
+                >
+                  <RefreshCw className="w-4 h-4" /> Kunci Ulang GPS
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={stopCamera}
+                className="flex-1 min-h-[46px] flex items-center justify-center gap-2 bg-rose-50 text-rose-700 border border-rose-200 px-4 py-3 rounded-xl text-sm font-bold hover:bg-rose-100 active:scale-[0.98] transition-all"
+              >
+                <CameraOff className="w-4 h-4" /> Matikan Kamera
+              </button>
+            </>
           )}
         </div>
 
