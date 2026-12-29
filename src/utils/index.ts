@@ -3,6 +3,12 @@ let timeOffset = 0;
 export const OVERTIME_MAX_HOUR = 4; // 04:00 WIB (Subuh)
 export const OVERTIME_MAX_TIME = "04:00";
 
+export function isMedianApp(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = navigator.userAgent.toLowerCase();
+  return ua.includes("median") || ua.includes("gonative");
+}
+
 export async function syncServerTime() {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 2500);

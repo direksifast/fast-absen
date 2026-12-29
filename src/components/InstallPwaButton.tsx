@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { Download, Smartphone } from "lucide-react";
+import { isMedianApp } from "../utils";
 
 interface BeforeInstallPromptEvent extends Event {
   readonly platforms: string[];
@@ -54,7 +55,7 @@ export function InstallPwaButton() {
     }
   };
 
-  if (isInstalled) {
+  if (isInstalled || isMedianApp()) {
     return null;
   }
 

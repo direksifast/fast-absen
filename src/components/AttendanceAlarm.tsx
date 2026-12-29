@@ -12,7 +12,7 @@ import {
   ChevronDown,
 } from "lucide-react";
 import { AttendanceRecord, Employee } from "../types";
-import { getTodayStr, getServerTime } from "../utils";
+import { getTodayStr, getServerTime, isMedianApp } from "../utils";
 import { soundService } from "../utils/sound";
 import { NotificationService } from "../utils/notification";
 import { registerPushNotification } from "../utils/pushSubscription";
@@ -42,7 +42,7 @@ export function AttendanceAlarm({ employee, todayRecord, onGoToScan }: Attendanc
     window.addEventListener("click", handleFirstInteraction);
     window.addEventListener("touchstart", handleFirstInteraction);
 
-    if (NotificationService.getPermission() === "granted") {
+    if (!isMedianApp() && NotificationService.getPermission() === "granted") {
       registerPushNotification(employee.id).catch((err) => {
         console.warn("[AttendanceAlarm] Push registration warning:", err);
       });
@@ -195,6 +195,7 @@ export function AttendanceAlarm({ employee, todayRecord, onGoToScan }: Attendanc
   };
 
   const isSat = getServerTime().getDay() === 6;
+  const inMedian = isMedianApp();
 
   return (
     <>
@@ -211,7 +212,7 @@ export function AttendanceAlarm({ employee, todayRecord, onGoToScan }: Attendanc
             </div>
             <div className="min-w-0">
               <p className="text-xs font-bold text-foreground truncate">
-                Pengingat &amp; Notifikasi HP
+                Pengingat &amp; Alarm Absen
               </p>
               <p className="text-[11px] text-muted-foreground truncate">
                 Masuk 08:30 · Pulang {isSat ? "12:00" : "17:00"} WIB
@@ -224,7 +225,11 @@ export function AttendanceAlarm({ employee, todayRecord, onGoToScan }: Attendanc
             />
           </button>
 
-          {notifPermission !== "granted" ? (
+          {inMedian ? (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-teal-50 text-teal-700 rounded-full text-[11px] font-semibold border border-teal-200 shrink-0">
+              <Smartphone className="w-3 h-3" /> Mode App
+            </span>
+          ) : notifPermission !== "granted" ? (
             <button
               type="button"
               onClick={handleEnableNotification}
@@ -290,7 +295,7 @@ export function AttendanceAlarm({ employee, todayRecord, onGoToScan }: Attendanc
                 {testingSound === "out" ? "Stop" : "Nada Pulang"}
               </button>
 
-              {notifPermission === "granted" && (
+              {!inMedian && notifPermission === "granted" && (
                 <button
                   type="button"
                   onClick={handleTestCloudPush}
