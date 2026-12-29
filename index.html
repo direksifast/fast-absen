@@ -14,7 +14,18 @@
     <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
     <link rel="icon" type="image/svg+xml" href="/pwa-512x512.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-    <style>html, body { min-height: 100%; margin: 0; background-color: #f4f7fb; } #root { min-height: 100%; }</style>
+    <script>
+      (function () {
+        try {
+          if (localStorage.getItem('fast-absen-theme') === 'dark') {
+            document.documentElement.classList.add('dark');
+            var m = document.querySelector('meta[name="theme-color"]');
+            if (m) m.setAttribute('content', '#141B26');
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <style>html, body { min-height: 100%; margin: 0; } #root { min-height: 100%; }</style>
   </head>
 
   <body>

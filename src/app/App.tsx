@@ -43,6 +43,7 @@ import { AdminView } from "../features/admin/AdminView";
 import { AdminLogin } from "../features/auth/AdminLogin";
 import { InstallPwaButton } from "../components/InstallPwaButton";
 import { VersionChecker } from "../components/VersionChecker";
+import { ThemeToggle } from "../components/ThemeToggle";
 
 // ─── Scan Toast ────────────────────────────────────────────────────────────────
 
@@ -698,27 +699,30 @@ function LoginSelectionView({
   };
 
   return (
-    <div className="min-h-dvh relative overflow-hidden bg-gradient-to-br from-[#eef6f6] via-[#f4f7fb] to-[#e9f1f7] flex flex-col items-center justify-center p-4 sm:p-6 pt-safe pb-safe">
+    <div className="min-h-dvh relative overflow-hidden bg-background flex flex-col items-center justify-center p-4 sm:p-6 pt-safe pb-safe transition-colors">
       {/* Subtle decorative orbs */}
-      <div className="pointer-events-none fixed -top-24 -left-24 w-72 h-72 rounded-full bg-teal-300/20 blur-3xl" />
-      <div className="pointer-events-none fixed -bottom-24 -right-24 w-80 h-80 rounded-full bg-sky-300/20 blur-3xl" />
+      <div className="pointer-events-none fixed -top-24 -left-24 w-72 h-72 rounded-full bg-teal-400/15 dark:bg-teal-500/10 blur-3xl" />
+      <div className="pointer-events-none fixed -bottom-24 -right-24 w-80 h-80 rounded-full bg-sky-400/15 dark:bg-sky-500/10 blur-3xl" />
 
-      {!isMedianApp() && (
-        <button
-          type="button"
-          onClick={() => {
-            if (!document.fullscreenElement) {
-              document.documentElement.requestFullscreen().catch(() => {});
-            } else {
-              document.exitFullscreen().catch(() => {});
-            }
-          }}
-          className="hidden sm:flex fixed top-4 right-4 z-10 p-2.5 bg-card/90 backdrop-blur-md border border-border rounded-xl shadow-sm text-muted-foreground hover:text-primary hover:border-primary/30 transition-all"
-          title="Layar Penuh"
-        >
-          <Maximize className="w-4 h-4" />
-        </button>
-      )}
+      <div className="fixed top-4 right-4 z-20 flex items-center gap-2" style={{ marginTop: "env(safe-area-inset-top)" }}>
+        <ThemeToggle showLabel />
+        {!isMedianApp() && (
+          <button
+            type="button"
+            onClick={() => {
+              if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(() => {});
+              } else {
+                document.exitFullscreen().catch(() => {});
+              }
+            }}
+            className="hidden sm:flex p-2.5 bg-card/90 backdrop-blur-md border border-border rounded-xl shadow-sm text-muted-foreground hover:text-primary hover:border-primary/30 transition-all"
+            title="Layar Penuh"
+          >
+            <Maximize className="w-4 h-4" />
+          </button>
+        )}
+      </div>
 
       <div className="w-full max-w-md relative z-10">
         {/* Brand & live clock */}

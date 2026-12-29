@@ -32,6 +32,7 @@ import {
 import { StatusBadge, LEAVE_CONFIG, LEAVE_STATUS_CONFIG } from "../../components/StatusBadge";
 import { BarcodeScanner } from "../../components/BarcodeScanner";
 import { AttendanceAlarm } from "../../components/AttendanceAlarm";
+import { ThemeToggle } from "../../components/ThemeToggle";
 import { api } from "../../services/api";
 import {
   getTodayStr,
@@ -478,6 +479,7 @@ export function EmployeeView({
               {scanLabel}
             </span>
           </div>
+          <ThemeToggle variant="header" />
           <button
             type="button"
             onClick={onLogout}
@@ -1160,7 +1162,7 @@ export function EmployeeView({
                         });
                       }
                     }}
-                    className="w-full py-2.5 bg-white text-emerald-800 border border-emerald-300 hover:bg-emerald-100 rounded-xl text-xs font-bold transition-colors"
+                    className="w-full py-2.5 bg-card text-emerald-700 border border-emerald-300 hover:bg-emerald-100 rounded-xl text-xs font-bold transition-colors"
                   >
                     Foto Ulang Data Wajah
                   </button>

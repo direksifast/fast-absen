@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Lock, LogIn, AlertCircle, ArrowLeft, Eye, EyeOff, Loader2 } from "lucide-react";
 import { api } from "../../services/api";
+import { ThemeToggle } from "../../components/ThemeToggle";
 
 export function AdminLogin({ onLogin, onBack }: { onLogin: () => void; onBack: () => void }) {
   const [email, setEmail] = useState("");
@@ -24,9 +25,12 @@ export function AdminLogin({ onLogin, onBack }: { onLogin: () => void; onBack: (
   };
 
   return (
-    <div className="min-h-dvh relative overflow-hidden bg-gradient-to-br from-[#eef6f6] via-[#f4f7fb] to-[#e9f1f7] flex items-center justify-center p-4 sm:p-6">
-      <div className="pointer-events-none fixed -top-24 -right-24 w-72 h-72 rounded-full bg-teal-300/20 blur-3xl" />
-      <div className="pointer-events-none fixed -bottom-24 -left-24 w-72 h-72 rounded-full bg-sky-300/20 blur-3xl" />
+    <div className="min-h-dvh relative overflow-hidden bg-background flex items-center justify-center p-4 sm:p-6 transition-colors">
+      <div className="pointer-events-none fixed -top-24 -right-24 w-72 h-72 rounded-full bg-teal-400/15 dark:bg-teal-500/10 blur-3xl" />
+      <div className="pointer-events-none fixed -bottom-24 -left-24 w-80 h-80 rounded-full bg-sky-400/15 dark:bg-sky-500/10 blur-3xl" />
+      <div className="fixed top-4 right-4 z-20" style={{ marginTop: "env(safe-area-inset-top)" }}>
+        <ThemeToggle showLabel />
+      </div>
 
       <div className="relative z-10 bg-card rounded-3xl shadow-xl shadow-slate-900/5 w-full max-w-md p-6 sm:p-8 border border-border">
         <div className="w-14 h-14 bg-teal-50 border border-teal-100 rounded-2xl flex items-center justify-center mb-5 mx-auto">

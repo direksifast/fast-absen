@@ -33,6 +33,7 @@ import {
   LeaveType,
 } from "../../types";
 import { StatusBadge, LEAVE_CONFIG, LEAVE_STATUS_CONFIG } from "../../components/StatusBadge";
+import { ThemeToggle } from "../../components/ThemeToggle";
 import {
   getTodayStr,
   getYesterdayStr,
@@ -360,7 +361,8 @@ export function AdminView({
           ))}
         </nav>
 
-        <div className="px-3 pb-6 pt-3 border-t border-white/10">
+        <div className="px-3 pb-6 pt-3 border-t border-white/10 space-y-1">
+          <ThemeToggle variant="sidebar" />
           <button
             type="button"
             onClick={onLogout}
@@ -387,13 +389,16 @@ export function AdminView({
               </span>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onLogout}
-            className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 transition-colors"
-          >
-            <LogOut className="w-3.5 h-3.5" /> Keluar
-          </button>
+          <div className="flex items-center gap-2">
+            <ThemeToggle variant="header" />
+            <button
+              type="button"
+              onClick={onLogout}
+              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Keluar
+            </button>
+          </div>
         </header>
 
         <div className="flex gap-1.5 px-3 py-2.5 overflow-x-auto no-scrollbar bg-card">
