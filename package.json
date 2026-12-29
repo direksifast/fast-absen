@@ -8,11 +8,14 @@
     "generate-version": "node scripts/generate-version.mjs",
     "dev": "vite --host",
     "cap:sync": "npm run build && npx cap sync android",
+    "cap:sync:ios": "npm run build && npx cap sync ios",
+    "cap:sync:all": "npm run build && npx cap sync",
     "cap:android": "npx cap open android"
   },
   "dependencies": {
     "@capacitor/android": "^9.2.1",
     "@capacitor/core": "^9.2.1",
+    "@capacitor/ios": "^9.2.1",
     "@capacitor/status-bar": "^9.0.4",
     "@emotion/react": "11.14.0",
     "@emotion/styled": "11.14.1",
