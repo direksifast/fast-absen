@@ -1,7 +1,11 @@
 import { Capacitor } from "@capacitor/core";
 import { LocalNotifications, LocalNotificationSchema } from "@capacitor/local-notifications";
 
-const CHANNEL_ID = "fast-absen-reminders";
+// New channel ID because Android locks channel sound settings permanently once created
+const OLD_CHANNEL_ID = "fast-absen-reminders";
+const CHANNEL_ID = "fast-absen-alarm-v2";
+const ALARM_SOUND = "absen_alarm.wav";
+
 const CHECK_IN_IDS = [102, 103, 104, 105, 106, 107]; // Mon (2) - Sat (7)
 const CHECK_OUT_IDS = [112, 113, 114, 115, 116, 117]; // Mon-Fri 17:00, Sat 12:00
 const ALL_REMINDER_IDS = [...CHECK_IN_IDS, ...CHECK_OUT_IDS];
@@ -41,12 +45,16 @@ export async function requestNativeNotificationPermission(): Promise<boolean> {
 async function ensureAndroidChannel() {
   if (Capacitor.getPlatform() !== "android") return;
   try {
+    // Clean up old silent channel so user doesn't see duplicate channels in Settings
+    await LocalNotifications.deleteChannel({ id: OLD_CHANNEL_ID }).catch(() => {});
+
     await LocalNotifications.createChannel({
       id: CHANNEL_ID,
-      name: "Pengingat Absensi",
-      description: "Notifikasi jadwal absen masuk dan pulang FAST ABSEN",
+      name: "Pengingat Absensi (Suara)",
+      description: "Alarm suara & notifikasi jadwal absen masuk dan pulang FAST ABSEN",
       importance: 5, // MAX importance: popup heads-up + sound + vibration
       visibility: 1, // PUBLIC on lock screen
+      sound: ALARM_SOUND,
       vibration: true,
       lights: true,
       lightColor: "#0F766E",
@@ -72,7 +80,7 @@ export async function cancelAttendanceReminders(): Promise<void> {
  * - Mon–Sat 08:30 WIB: Absen Masuk
  * - Mon–Fri 17:00 WIB: Absen Pulang
  * - Sat     12:00 WIB: Absen Pulang (Sabtu)
- * Works offline and even when the APK is completely closed / phone is locked.
+ * Uses bundled res/raw/absen_alarm.wav so sound plays reliably on every Android phone.
  */
 export async function scheduleAttendanceReminders(
   employeeName: string,
@@ -100,6 +108,7 @@ export async function scheduleAttendanceReminders(
         title: "⏰ Waktunya Absen Masuk!",
         body: `Halo ${employeeName}, sudah jam 08:30 WIB. Segera lakukan absen masuk sebelum 09:00 WIB.`,
         channelId: CHANNEL_ID,
+        sound: ALARM_SOUND,
         schedule: {
           on: { weekday, hour: 8, minute: 30 },
           allowWhileIdle: true,
@@ -116,6 +125,7 @@ export async function scheduleAttendanceReminders(
         title: "🔔 Waktunya Absen Pulang!",
         body: `Halo ${employeeName}, sudah jam 17:00 WIB. Jam kerja hari ini selesai, silakan absen pulang.`,
         channelId: CHANNEL_ID,
+        sound: ALARM_SOUND,
         schedule: {
           on: { weekday, hour: 17, minute: 0 },
           allowWhileIdle: true,
@@ -131,6 +141,7 @@ export async function scheduleAttendanceReminders(
       title: "🔔 Waktunya Absen Pulang (Sabtu)!",
       body: `Halo ${employeeName}, sudah jam 12:00 WIB. Silakan lakukan absen pulang hari ini.`,
       channelId: CHANNEL_ID,
+      sound: ALARM_SOUND,
       schedule: {
         on: { weekday: 7, hour: 12, minute: 0 },
         allowWhileIdle: true,
@@ -149,7 +160,7 @@ export async function scheduleAttendanceReminders(
 
 /**
  * Schedules a one-shot native test notification 5 seconds from now so users can
- * lock their screen / close the APK and confirm background popup works.
+ * lock their screen / close the APK and confirm both popup + sound work.
  */
 export async function sendTestNativeNotification(
   employeeName: string,
@@ -158,7 +169,7 @@ export async function sendTestNativeNotification(
   if (!isCapacitorNative()) return false;
 
   try {
-    let perm = await getNativeNotificationPermission();
+    const perm = await getNativeNotificationPermission();
     if (perm !== "granted") {
       const granted = await requestNativeNotificationPermission();
       if (!granted) return false;
@@ -172,8 +183,9 @@ export async function sendTestNativeNotification(
         {
           id: TEST_NOTIF_ID,
           title: "✅ Tes Notif APK FAST ABSEN Berhasil!",
-          body: `Mantap ${employeeName}! Notif absen masuk (08:30) & pulang (17:00) akan muncul otomatis walau APK ditutup.`,
+          body: `Mantap ${employeeName}! Notif absen masuk (08:30) & pulang (17:00) sekarang lengkap dengan suara.`,
           channelId: CHANNEL_ID,
+          sound: ALARM_SOUND,
           schedule: {
             at: new Date(Date.now() + delaySeconds * 1000),
             allowWhileIdle: true,
