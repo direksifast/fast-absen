@@ -3,9 +3,13 @@
   "appName": "FAST ABSEN",
   "webDir": "dist",
   "server": {
+    "url": "https://fast-absen-git-main-direksifasts-projects.vercel.app",
+    "cleartext": false,
     "androidScheme": "https",
     "iosScheme": "capacitor",
     "allowNavigation": [
+      "fast-absen-git-main-direksifasts-projects.vercel.app",
+      "*.vercel.app",
       "*.supabase.co",
       "nominatim.openstreetmap.org",
       "worldtimeapi.org",
